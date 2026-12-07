@@ -1,6 +1,7 @@
 import json
 import os
-from typing import Any, Dict, List
+import random
+from typing import Any, Dict, List, Optional
 import config
 
 try:
@@ -10,7 +11,7 @@ except ImportError:
 
 
 class Database:
-    """Stores allowed groups, permanent chat history, and bot settings in MongoDB or JSON."""
+    """Stores allowed groups, permanent chat history, sticker bank, and bot settings in MongoDB or JSON."""
 
     def __init__(self, json_path: str = "data.json"):
         self.json_path = json_path
@@ -21,6 +22,7 @@ class Database:
             self.groups_col = self.db["groups"]
             self.history_col = self.db["chat_history"]
             self.settings_col = self.db["settings"]
+            self.stickers_col = self.db["stickers"]
         else:
             self._ensure_json()
 
@@ -31,6 +33,7 @@ class Database:
                     {
                         "groups": [],
                         "chat_history": {},
+                        "stickers": [],
                         "settings": {"auto_chat": config.AUTO_CHAT_DEFAULT},
                     },
                     f,
@@ -43,6 +46,7 @@ class Database:
             data = json.load(f)
         data.setdefault("groups", [])
         data.setdefault("chat_history", {})
+        data.setdefault("stickers", [])
         data.setdefault("settings", {"auto_chat": config.AUTO_CHAT_DEFAULT})
         return data
 
@@ -102,6 +106,56 @@ class Database:
         data["chat_history"][key] = msgs[-max_len:]
         self._write_json(data)
         return data["chat_history"][key]
+
+    async def save_sticker(self, file_unique_id: str, file_id: str, mood: str, desc: str = "") -> None:
+        doc = {
+            "file_unique_id": file_unique_id,
+            "file_id": file_id,
+            "mood": mood.lower().strip() or "funny",
+            "desc": desc[:100],
+        }
+        if self.use_mongo:
+            await self.stickers_col.update_one(
+                {"file_unique_id": file_unique_id}, {"$set": doc}, upsert=True
+            )
+        else:
+            data = self._read_json()
+            data["stickers"] = [s for s in data["stickers"] if s.get("file_unique_id") != file_unique_id]
+            data["stickers"].append(doc)
+            self._write_json(data)
+
+    async def get_matching_sticker(self, mood: str, exclude_unique_id: str = "") -> Optional[str]:
+        mood = mood.lower().strip() or "funny"
+        if self.use_mongo:
+            matches = await self.stickers_col.find(
+                {"mood": mood, "file_unique_id": {"$ne": exclude_unique_id}},
+                {"_id": 0, "file_id": 1},
+            ).to_list(length=100)
+            if matches:
+                return random.choice(matches)["file_id"]
+            any_stickers = await self.stickers_col.find(
+                {"file_unique_id": {"$ne": exclude_unique_id}},
+                {"_id": 0, "file_id": 1},
+            ).to_list(length=100)
+            if any_stickers:
+                return random.choice(any_stickers)["file_id"]
+            return None
+
+        stickers = [
+            s for s in self._read_json().get("stickers", [])
+            if s.get("file_unique_id") != exclude_unique_id
+        ]
+        mood_matches = [s for s in stickers if s.get("mood") == mood]
+        if mood_matches:
+            return random.choice(mood_matches)["file_id"]
+        if stickers:
+            return random.choice(stickers)["file_id"]
+        return None
+
+    async def count_stickers(self) -> int:
+        if self.use_mongo:
+            return await self.stickers_col.count_documents({})
+        return len(self._read_json().get("stickers", []))
 
 
 db = Database()
