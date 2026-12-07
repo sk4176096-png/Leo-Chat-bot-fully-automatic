@@ -29,13 +29,51 @@ app = Client(
 )
 
 BOT_ID: int = 0
-BOT_NAME: str = "Leo"
+BOT_NAME: str = os.getenv("BOT_NAME", "Akshu").strip() or "Akshu"
 BOT_USERNAME: str = ""
 LAST_GROUP_REPLY: Dict[int, float] = {}
+
+UPDATES_URL = os.getenv("UPDATES_URL", "https://t.me/Telegram").strip()
+SUPPORT_URL = os.getenv("SUPPORT_URL", "https://t.me/Telegram").strip()
 
 
 def is_owner(user_id: int) -> bool:
     return config.OWNER_ID == 0 or user_id == config.OWNER_ID
+
+
+def build_start_text(user_mention: str) -> str:
+    return (
+        f"**Hey {user_mention}, I'm {BOT_NAME}.**\n\n"
+        f"**Tell me about your day, or bring your friends to any group for a round of fun chat. "
+        f"We can pick up our chat here whenever you like.**\n\n"
+        f"**I can chat in private DM as well as groups! /panel manages admin controls.**"
+    )
+
+
+def build_start_kb(user_id: int) -> InlineKeyboardMarkup:
+    bot_user = BOT_USERNAME or "AkshuBot"
+    row2 = [InlineKeyboardButton("All commands", callback_data="all_commands")]
+    if is_owner(user_id):
+        row2.append(InlineKeyboardButton("Admin Panel", callback_data="open_panel"))
+    else:
+        row2.append(InlineKeyboardButton("How to use", callback_data="how_to_use"))
+
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton(f"Chat with {BOT_NAME}", callback_data="chat_with_me")],
+            row2,
+            [
+                InlineKeyboardButton(
+                    "Add to a group",
+                    url=f"https://t.me/{bot_user}?startgroup=true",
+                )
+            ],
+            [
+                InlineKeyboardButton("Updates", url=UPDATES_URL),
+                InlineKeyboardButton("Support", url=SUPPORT_URL),
+            ],
+        ]
+    )
 
 
 async def build_panel_text() -> str:
@@ -50,7 +88,7 @@ async def build_panel_text() -> str:
         f"- **Real AI Group Chat:** `{status_icon}` ({ai_engine.get_engine_status()})\n"
         f"- **Database:** `{'MongoDB Permanent' if db.use_mongo else 'Local JSON'}`"
         f"{warn_line}\n\n"
-        "Neeche buttons se control karein:"
+        "**Neeche buttons se control karein:**"
     )
 
 
@@ -64,30 +102,109 @@ async def build_panel_kb() -> InlineKeyboardMarkup:
                 InlineKeyboardButton("Test AI", callback_data="test_ai"),
                 InlineKeyboardButton("Groups List", callback_data="list_groups"),
             ],
-            [InlineKeyboardButton("Refresh Panel", callback_data="refresh_panel")],
+            [
+                InlineKeyboardButton("Refresh Panel", callback_data="refresh_panel"),
+                InlineKeyboardButton("Back to Start", callback_data="back_start"),
+            ],
         ]
     )
 
 
-@app.on_message(filters.command(["start", "panel", "help"]))
+@app.on_message(filters.command("start"))
+async def cmd_start(_, message: Message):
+    if message.chat.type != ChatType.PRIVATE:
+        await message.reply_text(
+            f"**Hey! Main {BOT_NAME} hoon — group mein mujhe mention ya reply karo, main baat karungi!**"
+        )
+        return
+
+    user = message.from_user
+    mention = user.mention if user else "Dost"
+    uid = user.id if user else 0
+    await message.reply_text(
+        build_start_text(mention),
+        reply_markup=build_start_kb(uid),
+        disable_web_page_preview=True,
+    )
+
+
+@app.on_message(filters.command(["panel", "help"]))
 async def cmd_panel(_, message: Message):
     if message.chat.type != ChatType.PRIVATE:
-        await message.reply_text(f"Main `{BOT_NAME}` hoon! Group mein mujhe tag ya reply karo, main baat karunga.")
+        await message.reply_text(f"**Main {BOT_NAME} hoon! Group mein mujhe tag ya reply karo, main baat karungi.**")
         return
     if message.from_user and not is_owner(message.from_user.id):
-        await message.reply_text("Yeh bot sirf owner ke control mein hai.")
+        await message.reply_text(
+            f"**{BOT_NAME} Commands:**\n"
+            "**• /start — Main menu kholein**\n"
+            "**• Mujhe seedha message bhejein ya group mein add karke baat karein!**"
+        )
         return
     await message.reply_text(await build_panel_text(), reply_markup=await build_panel_kb())
 
 
 @app.on_callback_query()
 async def on_panel_cb(_, query: CallbackQuery):
-    if query.from_user and not is_owner(query.from_user.id):
+    data = query.data
+    user = query.from_user
+    uid = user.id if user else 0
+    mention = user.mention if user else "Dost"
+
+    if data == "chat_with_me":
+        await query.answer(f"{BOT_NAME} ready hai!")
+        await query.message.reply_text(
+            f"**Haan {mention}, bolo kya haal hai? Kuch bhi likho, main yahin hoon baat karne ke liye!**"
+        )
+        return
+
+    if data == "all_commands":
+        await query.answer()
+        cmd_text = (
+            f"**{BOT_NAME} — All Commands**\n\n"
+            "**• /start — Start screen & menu**\n"
+            "**• /panel — Admin control panel**\n"
+            "**• /testai — Check AI engine status**\n"
+            "**• /broadcast <msg> — Send message to all groups**\n\n"
+            "**Tip: Group mein bina command ke normal message likho, main khud reply karungi!**"
+        )
+        await query.message.edit_text(
+            cmd_text,
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("Back", callback_data="back_start")]]
+            ),
+        )
+        return
+
+    if data == "how_to_use":
+        await query.answer()
+        await query.message.edit_text(
+            f"**How to use {BOT_NAME}:**\n\n"
+            "**1. Add to a group button par click karke mujhe apne group mein add karein.**\n"
+            "**2. Group mein normal baat karein ya mujhe reply/mention karein — main Hinglish mein reply karungi!**",
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("Back", callback_data="back_start")]]
+            ),
+        )
+        return
+
+    if data == "back_start":
+        await query.answer()
+        await query.message.edit_text(
+            build_start_text(mention),
+            reply_markup=build_start_kb(uid),
+            disable_web_page_preview=True,
+        )
+        return
+
+    # Admin-only callbacks below
+    if not is_owner(uid):
         await query.answer("Sirf owner use kar sakta hai.", show_alert=True)
         return
 
-    data = query.data
-    if data == "toggle_chat":
+    if data == "open_panel":
+        await query.answer()
+        await query.message.edit_text(await build_panel_text(), reply_markup=await build_panel_kb())
+    elif data == "toggle_chat":
         curr = await db.get_auto_chat()
         await db.set_auto_chat(not curr)
         await query.answer(f"Auto AI Chat {'OFF' if curr else 'ON'} kar diya gaya!")
@@ -175,6 +292,43 @@ async def cmd_broadcast(_, message: Message):
     await status_msg.edit_text(f"Broadcast Complete!\n- Sent: `{sent}`\n- Failed: `{failed}`")
 
 
+@app.on_message(filters.private & filters.text & ~filters.command(["start", "panel", "help", "testai", "broadcast"]))
+async def private_ai_chat(_, message: Message):
+    if not message.text:
+        return
+    chat_id = message.chat.id
+    sender_name = (
+        message.from_user.first_name
+        if message.from_user and message.from_user.first_name
+        else "Dost"
+    )
+    history = await db.append_chat_message(chat_id, f"{sender_name}: {message.text}")
+    replied_context = ""
+    if message.reply_to_message and message.reply_to_message.text:
+        replied_context = message.reply_to_message.text[:120]
+
+    reply_text = await ai_engine.generate_reply(
+        history=history,
+        sender_name=sender_name,
+        user_text=message.text,
+        bot_name=BOT_NAME,
+        group_title="Private DM",
+        replied_context=replied_context,
+        chat_id=chat_id,
+    )
+    reply_text = reply_text.strip().strip('"').strip("'")
+    if reply_text.lower().startswith(f"{BOT_NAME.lower()}:"):
+        reply_text = reply_text.split(":", 1)[1].strip()
+
+    try:
+        await app.send_chat_action(chat_id, ChatAction.TYPING)
+        await asyncio.sleep(min(2.0, max(0.6, len(reply_text) * 0.03)))
+        await message.reply_text(reply_text)
+        await db.append_chat_message(chat_id, f"{BOT_NAME}: {reply_text}")
+    except Exception as e:
+        logger.debug(f"DM reply skipped: {e}")
+
+
 @app.on_message(filters.group & ~filters.me)
 async def group_ai_chat(_, message: Message):
     chat = message.chat
@@ -193,7 +347,6 @@ async def group_ai_chat(_, message: Message):
         else "Member"
     )
 
-    # Record every group message permanently in MongoDB
     history = await db.append_chat_message(chat.id, f"{sender_name}: {message.text}")
 
     if not await db.get_auto_chat():
@@ -253,7 +406,7 @@ async def main():
     await app.start()
     me = await app.get_me()
     BOT_ID = me.id
-    BOT_NAME = me.first_name or "Leo"
+    BOT_NAME = os.getenv("BOT_NAME", "Akshu").strip() or me.first_name or "Akshu"
     BOT_USERNAME = me.username or ""
     logger.info(f"Started {BOT_NAME} (@{BOT_USERNAME}) [ID: {BOT_ID}]")
     await asyncio.Event().wait()
