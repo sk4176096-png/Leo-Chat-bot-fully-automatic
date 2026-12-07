@@ -13,8 +13,8 @@ GEMINI_API_KEYS = os.getenv("GEMINI_API_KEYS", "").strip()
 GROQ_API_KEYS = os.getenv("GROQ_API_KEYS", "").strip()
 
 AUTO_CHAT_DEFAULT = os.getenv("AUTO_CHAT", "true").lower() == "true"
-CHAT_COOLDOWN = float(os.getenv("CHAT_COOLDOWN", "5.0"))
-CHAT_REPLY_CHANCE = float(os.getenv("CHAT_REPLY_CHANCE", "0.35"))
+CHAT_COOLDOWN = float(os.getenv("CHAT_COOLDOWN", "1.5"))
+CHAT_REPLY_CHANCE = float(os.getenv("CHAT_REPLY_CHANCE", "0.85"))
 BROADCAST_DELAY = float(os.getenv("BROADCAST_DELAY", "2.0"))
 
 AI_PERSONA = os.getenv(
