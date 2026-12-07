@@ -2,15 +2,21 @@ import asyncio
 import logging
 import os
 import random
+import tempfile
 import time
 from typing import Dict
 from pyrogram import Client, filters
-from pyrogram.enums import ChatType
+from pyrogram.enums import ChatAction, ChatType
 from pyrogram.errors import FloodWait
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 import ai_engine
 import config
 from database import db
+
+try:
+    import edge_tts
+except ImportError:
+    edge_tts = None
 
 logging.basicConfig(
     level=logging.INFO,
@@ -35,10 +41,11 @@ LAST_GROUP_REPLY: Dict[int, float] = {}
 
 UPDATES_URL = os.getenv("UPDATES_URL", "https://t.me/Telegram").strip()
 SUPPORT_URL = os.getenv("SUPPORT_URL", "https://t.me/Telegram").strip()
+VOICE_NAME = os.getenv("TTS_VOICE", "hi-IN-SwaraNeural").strip()
 
 
 def is_owner(user_id: int) -> bool:
-    return config.OWNER_ID == 0 or user_id == config.OWNER_ID
+    return config.OWNER_ID != 0 and user_id == config.OWNER_ID
 
 
 def build_start_text(user_mention: str) -> str:
@@ -46,7 +53,7 @@ def build_start_text(user_mention: str) -> str:
         f"**Hey {user_mention}, I'm {BOT_NAME}.**\n\n"
         f"**Tell me about your day, or bring your friends to any group for a round of fun chat. "
         f"We can pick up our chat here whenever you like.**\n\n"
-        f"**I can scan stickers/memes and reply with matching stickers in groups & DM! /panel manages admin controls.**"
+        f"**I reply with attitude, female voice notes, sticker scans & fun games! /panel manages admin controls.**"
     )
 
 
@@ -87,6 +94,7 @@ async def build_panel_text() -> str:
         f"- **Bot Mode:** Official Bot Token (Zero ID Ban Risk)\n"
         f"- **Connected Groups:** `{len(groups)}`\n"
         f"- **Saved Sticker Bank:** `{sticker_total}` stickers\n"
+        f"- **Voice Note Engine:** `{'Active (Swara)' if edge_tts else 'Disabled'}`\n"
         f"- **Real AI Group Chat:** `{status_icon}` ({ai_engine.get_engine_status()})\n"
         f"- **Database:** `{'MongoDB Permanent' if db.use_mongo else 'Local JSON'}`"
         f"{warn_line}\n\n"
@@ -112,6 +120,57 @@ async def build_panel_kb() -> InlineKeyboardMarkup:
     )
 
 
+async def _send_female_voice_reply(message: Message, text: str) -> bool:
+    """Converts Hinglish reply into a female Indian voice note using edge-tts."""
+    if not edge_tts or not text:
+        return False
+    clean_speech = text.replace("||", ", ").strip()
+    tmp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".ogg") as tmp:
+            tmp_path = tmp.name
+        communicate = edge_tts.Communicate(clean_speech, VOICE_NAME)
+        await communicate.save(tmp_path)
+        await app.send_chat_action(message.chat.id, ChatAction.RECORD_AUDIO)
+        await message.reply_voice(tmp_path)
+        return True
+    except Exception as e:
+        logger.debug(f"Voice TTS skipped: {e}")
+        return False
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
+
+async def _maybe_react(message: Message, is_owner_msg: bool) -> None:
+    """Occasionally adds a subtle reaction to incoming messages."""
+    if random.random() > 0.22:
+        return
+    emoji = random.choice(["❤️", "😘"]) if is_owner_msg else random.choice(["🙄", "😂", "🔥"])
+    try:
+        await app.send_reaction(message.chat.id, message.id, emoji)
+    except Exception:
+        pass
+
+
+async def _send_split_reply(message: Message, raw_reply: str, chat_id: int) -> None:
+    parts = ai_engine.split_two_part_reply(raw_reply)
+    for idx, part in enumerate(parts):
+        if part.lower().startswith(f"{BOT_NAME.lower()}:"):
+            part = part.split(":", 1)[1].strip()
+        if not part:
+            continue
+        if idx == 0:
+            await message.reply_text(part)
+        else:
+            await asyncio.sleep(0.45)
+            await app.send_message(chat_id, part)
+        await db.append_chat_message(chat_id, f"{BOT_NAME}: {part}")
+
+
 async def _extract_image_bytes(message: Message) -> tuple[bytes, str]:
     try:
         if message.sticker:
@@ -132,7 +191,9 @@ async def _extract_image_bytes(message: Message) -> tuple[bytes, str]:
     return b"", ""
 
 
-async def _process_and_reply_media(message: Message, sender_name: str, should_reply: bool) -> None:
+async def _process_and_reply_media(
+    message: Message, sender_name: str, should_reply: bool, is_owner_msg: bool
+) -> None:
     emoji = message.sticker.emoji if (message.sticker and message.sticker.emoji) else ""
     unique_id = message.sticker.file_unique_id if message.sticker else ""
     file_id = message.sticker.file_id if message.sticker else ""
@@ -149,6 +210,7 @@ async def _process_and_reply_media(message: Message, sender_name: str, should_re
         mime_type=mime_type,
         emoji=emoji,
         bot_name=BOT_NAME,
+        is_owner_msg=is_owner_msg,
     )
 
     if file_id and unique_id:
@@ -194,16 +256,61 @@ async def cmd_start(_, message: Message):
 @app.on_message(filters.command(["panel", "help"]))
 async def cmd_panel(_, message: Message):
     if message.chat.type != ChatType.PRIVATE:
-        await message.reply_text(f"**Main {BOT_NAME} hoon! Group mein mujhe tag ya reply karo, main baat karungi.**")
+        await message.reply_text(f"**Main {BOT_NAME} hoon! Group mein mujhe tag ya reply karo.**")
         return
     if message.from_user and not is_owner(message.from_user.id):
         await message.reply_text(
             f"**{BOT_NAME} Commands:**\n"
             "**• /start — Main menu kholein**\n"
-            "**• Mujhe seedha message ya sticker bhejein, main usi type ka reply dungi!**"
+            "**• /roast — Kisi ki beizzati karein**\n"
+            "**• /ship — Love meter check karein**\n"
+            "**• /td — Truth ya Dare khelein**"
         )
         return
     await message.reply_text(await build_panel_text(), reply_markup=await build_panel_kb())
+
+
+@app.on_message(filters.command(["roast", "ship", "td"]))
+async def cmd_fun_games(_, message: Message):
+    cmd = message.command[0].lower()
+    sender = message.from_user.first_name if message.from_user else "Tum"
+    target1 = sender
+    target2 = "Group Member"
+
+    if message.reply_to_message and message.reply_to_message.from_user:
+        target1 = message.reply_to_message.from_user.first_name or target1
+    elif len(message.command) >= 2:
+        target1 = message.command[1]
+        if len(message.command) >= 3:
+            target2 = message.command[2]
+
+    reply = await ai_engine.generate_game_reply(cmd, target1, target2, bot_name=BOT_NAME)
+    await message.reply_text(reply)
+
+
+@app.on_message(filters.group & filters.new_chat_members)
+async def on_member_join(_, message: Message):
+    if not await db.get_auto_chat():
+        return
+    for member in message.new_chat_members:
+        if member.id == BOT_ID:
+            await message.reply_text(f"Lo {BOT_NAME} aa gayi, ab sab tameez se baat karna.")
+            return
+        name = member.first_name or "Naya Member"
+        msg = await ai_engine.generate_welcome_bye("welcome", name, bot_name=BOT_NAME)
+        await message.reply_text(msg)
+        break
+
+
+@app.on_message(filters.group & filters.left_chat_member)
+async def on_member_left(_, message: Message):
+    if not await db.get_auto_chat() or not message.left_chat_member:
+        return
+    if message.left_chat_member.id == BOT_ID:
+        return
+    name = message.left_chat_member.first_name or "Member"
+    msg = await ai_engine.generate_welcome_bye("bye", name, bot_name=BOT_NAME)
+    await message.reply_text(msg)
 
 
 @app.on_callback_query()
@@ -215,9 +322,12 @@ async def on_panel_cb(_, query: CallbackQuery):
 
     if data == "chat_with_me":
         await query.answer(f"{BOT_NAME} ready hai!")
-        await query.message.reply_text(
-            f"**Haan {mention}, bolo kya haal hai? Kuch bhi likho ya sticker bhejo, main yahin hoon!**"
+        greet = (
+            f"**Haan babu {mention}, bolo kya haal hai? Kuch bhi likho ya voice bhejo!**"
+            if is_owner(uid)
+            else f"**Haan {mention}, bolo kya kaam hai? Kuch likho ya sticker bhejo.**"
         )
+        await query.message.reply_text(greet)
         return
 
     if data == "all_commands":
@@ -225,10 +335,12 @@ async def on_panel_cb(_, query: CallbackQuery):
         cmd_text = (
             f"**{BOT_NAME} — All Commands**\n\n"
             "**• /start — Start screen & menu**\n"
+            "**• /roast @user — Savage roast**\n"
+            "**• /ship @u1 @u2 — Love compatibility**\n"
+            "**• /td — Truth or Dare**\n"
             "**• /panel — Admin control panel**\n"
-            "**• /testai — Check AI engine status**\n"
-            "**• /broadcast <msg> — Send message to all groups**\n\n"
-            "**Tip: Group mein sticker ya photo bhejo, main scan karke usi mood ka sticker wapas bhejungi!**"
+            "**• /broadcast <msg> — Broadcast to all groups**\n\n"
+            "**Tip: 'bol kar sunao' likho ya voice note bhejo, main female voice note mein jawab dungi!**"
         )
         await query.message.edit_text(
             cmd_text,
@@ -243,7 +355,7 @@ async def on_panel_cb(_, query: CallbackQuery):
         await query.message.edit_text(
             f"**How to use {BOT_NAME}:**\n\n"
             "**1. Add to a group button par click karke mujhe apne group mein add karein.**\n"
-            "**2. Group mein normal baat karein ya sticker bhejein — main scan karke usi type ka reply dungi!**",
+            "**2. Group mein normal baat karein, voice note bhejein ya sticker bhejein — main khud reply karungi!**",
             reply_markup=InlineKeyboardMarkup(
                 [[InlineKeyboardButton("Back", callback_data="back_start")]]
             ),
@@ -260,7 +372,7 @@ async def on_panel_cb(_, query: CallbackQuery):
         return
 
     if not is_owner(uid):
-        await query.answer("Sirf owner use kar sakta hai.", show_alert=True)
+        await query.answer("Sirf Leo use kar sakta hai.", show_alert=True)
         return
 
     if data == "open_panel":
@@ -275,11 +387,12 @@ async def on_panel_cb(_, query: CallbackQuery):
         await query.answer("AI test ho raha hai...")
         sample = await ai_engine.generate_reply(
             history=["Rahul: aaj mausam mast hai"],
-            sender_name="Sohail",
-            user_text="aur bhai kya chal raha hai aajkal?",
+            sender_name="Leo",
+            user_text="kya kar rahi ho?",
             bot_name=BOT_NAME,
             group_title="Test Group",
             chat_id=0,
+            is_owner_msg=True,
         )
         status = (
             f"Warning: `{ai_engine.LAST_AI_ERROR[:180]}`"
@@ -306,11 +419,12 @@ async def cmd_testai(_, message: Message):
         return
     sample = await ai_engine.generate_reply(
         history=["Rahul: aaj mausam mast hai"],
-        sender_name="Sohail",
-        user_text="aur bhai kya chal raha hai aajkal?",
+        sender_name="Leo",
+        user_text="kya kar rahi ho?",
         bot_name=BOT_NAME,
         group_title="Test Group",
         chat_id=0,
+        is_owner_msg=True,
     )
     status = (
         f"Warning: `{ai_engine.LAST_AI_ERROR[:180]}`"
@@ -356,47 +470,28 @@ async def cmd_broadcast(_, message: Message):
 
 @app.on_message(filters.private & (filters.sticker | filters.photo))
 async def private_sticker_or_photo(_, message: Message):
-    sender_name = (
-        message.from_user.first_name
-        if message.from_user and message.from_user.first_name
-        else "Dost"
-    )
-    await _process_and_reply_media(message, sender_name, should_reply=True)
+    uid = message.from_user.id if message.from_user else 0
+    sender_name = message.from_user.first_name if (message.from_user and message.from_user.first_name) else "Dost"
+    await _process_and_reply_media(message, sender_name, should_reply=True, is_owner_msg=is_owner(uid))
 
 
-@app.on_message(filters.private & filters.text & ~filters.command(["start", "panel", "help", "testai", "broadcast"]))
-async def private_ai_chat(_, message: Message):
-    if not message.text:
-        return
-    chat_id = message.chat.id
-    sender_name = (
-        message.from_user.first_name
-        if message.from_user and message.from_user.first_name
-        else "Dost"
-    )
-    history = await db.append_chat_message(chat_id, f"{sender_name}: {message.text}")
-    replied_context = ""
-    if message.reply_to_message and message.reply_to_message.text:
-        replied_context = message.reply_to_message.text[:120]
-
+@app.on_message(filters.private & filters.voice)
+async def private_voice_reply(_, message: Message):
+    uid = message.from_user.id if message.from_user else 0
+    owner_flag = is_owner(uid)
+    sender_name = "Leo" if owner_flag else (message.from_user.first_name if message.from_user else "Dost")
     reply_text = await ai_engine.generate_reply(
-        history=history,
+        history=[],
         sender_name=sender_name,
-        user_text=message.text,
+        user_text="Ek voice message bheja hai",
         bot_name=BOT_NAME,
         group_title="Private DM",
-        replied_context=replied_context,
-        chat_id=chat_id,
+        chat_id=message.chat.id,
+        is_owner_msg=owner_flag,
     )
-    reply_text = reply_text.strip().strip('"').strip("'")
-    if reply_text.lower().startswith(f"{BOT_NAME.lower()}:"):
-        reply_text = reply_text.split(":", 1)[1].strip()
-
-    try:
-        await message.reply_text(reply_text)
-        await db.append_chat_message(chat_id, f"{BOT_NAME}: {reply_text}")
-    except Exception as e:
-        logger.debug(f"DM reply skipped: {e}")
+    sent_voice = await _send_female_voice_reply(message, reply_text)
+    if not sent_voice:
+        await _send_split_reply(message, reply_text, message.chat.id)
 
 
 @app.on_message(filters.group & ~filters.me)
@@ -408,10 +503,10 @@ async def group_ai_chat(_, message: Message):
     title = chat.title or f"Group {chat.id}"
     await db.register_group(chat.id, title)
 
-    sender_name = (
-        message.from_user.first_name
-        if message.from_user and message.from_user.first_name
-        else "Member"
+    uid = message.from_user.id if message.from_user else 0
+    owner_flag = is_owner(uid)
+    sender_name = "Leo" if owner_flag else (
+        message.from_user.first_name if (message.from_user and message.from_user.first_name) else "Member"
     )
 
     is_replied = bool(
@@ -432,11 +527,35 @@ async def group_ai_chat(_, message: Message):
         )
         if should_reply:
             LAST_GROUP_REPLY[chat.id] = now
-        await _process_and_reply_media(message, sender_name, should_reply=should_reply)
+        await _process_and_reply_media(message, sender_name, should_reply=should_reply, is_owner_msg=owner_flag)
+        return
+
+    if message.voice:
+        if not await db.get_auto_chat():
+            return
+        now = time.time()
+        if is_replied or (now - LAST_GROUP_REPLY.get(chat.id, 0.0) >= config.CHAT_COOLDOWN):
+            LAST_GROUP_REPLY[chat.id] = now
+            reply_text = await ai_engine.generate_reply(
+                history=[],
+                sender_name=sender_name,
+                user_text="Group mein voice message bheja hai",
+                bot_name=BOT_NAME,
+                group_title=title,
+                chat_id=chat.id,
+                is_owner_msg=owner_flag,
+            )
+            if not await _send_female_voice_reply(message, reply_text):
+                await _send_split_reply(message, reply_text, chat.id)
         return
 
     if not message.text or message.text.startswith("/"):
         return
+
+    if uid:
+        fact = ai_engine.extract_notable_fact(message.text)
+        if fact:
+            await db.add_user_memory(uid, sender_name, fact)
 
     history = await db.append_chat_message(chat.id, f"{sender_name}: {message.text}")
 
@@ -449,19 +568,31 @@ async def group_ai_chat(_, message: Message):
         or (BOT_USERNAME and f"@{BOT_USERNAME.lower()}" in txt_lower)
     )
 
+    # Leo Possessive / Jealousy Mode trigger
+    replied_to_owner = bool(
+        message.reply_to_message
+        and message.reply_to_message.from_user
+        and config.OWNER_ID != 0
+        and message.reply_to_message.from_user.id == config.OWNER_ID
+    )
+    mentions_leo = (not owner_flag) and ("leo" in txt_lower or replied_to_owner)
+    is_jealous_alert = mentions_leo and (random.random() < 0.70)
+
     now = time.time()
-    if not (is_replied or is_mentioned or random.random() < config.CHAT_REPLY_CHANCE):
+    if not (is_replied or is_mentioned or is_jealous_alert or random.random() < config.CHAT_REPLY_CHANCE):
         return
 
-    if not is_replied and (now - LAST_GROUP_REPLY.get(chat.id, 0.0) < config.CHAT_COOLDOWN):
+    if not (is_replied or is_jealous_alert) and (now - LAST_GROUP_REPLY.get(chat.id, 0.0) < config.CHAT_COOLDOWN):
         return
 
     LAST_GROUP_REPLY[chat.id] = now
+    asyncio.create_task(_maybe_react(message, owner_flag))
 
     replied_context = ""
     if message.reply_to_message and message.reply_to_message.text:
         replied_context = message.reply_to_message.text[:120]
 
+    mem_text = await db.get_user_memory_text(uid) if uid else ""
     reply_text = await ai_engine.generate_reply(
         history=history,
         sender_name=sender_name,
@@ -470,15 +601,20 @@ async def group_ai_chat(_, message: Message):
         group_title=title,
         replied_context=replied_context,
         chat_id=chat.id,
+        is_owner_msg=owner_flag,
+        is_jealous_alert=is_jealous_alert,
+        memory_note=mem_text,
     )
 
-    reply_text = reply_text.strip().strip('"').strip("'")
-    if reply_text.lower().startswith(f"{BOT_NAME.lower()}:"):
-        reply_text = reply_text.split(":", 1)[1].strip()
+    wants_voice = (is_mentioned or is_replied) and any(
+        w in txt_lower for w in ("bol kar", "voice", "awaaz", "audio", "sunao")
+    )
+    if wants_voice and await _send_female_voice_reply(message, reply_text):
+        await db.append_chat_message(chat.id, f"{BOT_NAME}: [Voice Note]")
+        return
 
     try:
-        await message.reply_text(reply_text)
-        await db.append_chat_message(chat.id, f"{BOT_NAME}: {reply_text}")
+        await _send_split_reply(message, reply_text, chat.id)
     except FloodWait as fw:
         await asyncio.sleep(fw.value + 1)
     except Exception as e:
