@@ -5,7 +5,7 @@ import random
 import time
 from typing import Dict
 from pyrogram import Client, filters
-from pyrogram.enums import ChatAction, ChatType
+from pyrogram.enums import ChatType
 from pyrogram.errors import FloodWait
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 import ai_engine
@@ -113,7 +113,6 @@ async def build_panel_kb() -> InlineKeyboardMarkup:
 
 
 async def _extract_image_bytes(message: Message) -> tuple[bytes, str]:
-    """Downloads static sticker, sticker thumbnail, or photo into memory for Vision scan."""
     try:
         if message.sticker:
             if not message.sticker.is_animated and not message.sticker.is_video:
@@ -134,12 +133,10 @@ async def _extract_image_bytes(message: Message) -> tuple[bytes, str]:
 
 
 async def _process_and_reply_media(message: Message, sender_name: str, should_reply: bool) -> None:
-    """Scans incoming sticker/photo, saves sticker to bank, and replies with matching sticker/text."""
     emoji = message.sticker.emoji if (message.sticker and message.sticker.emoji) else ""
     unique_id = message.sticker.file_unique_id if message.sticker else ""
     file_id = message.sticker.file_id if message.sticker else ""
 
-    # If we shouldn't reply, still save static sticker quickly using emoji mood so bank grows fast
     if not should_reply:
         if file_id and unique_id:
             quick_mood = ai_engine.guess_mood_from_emoji(emoji)
@@ -168,8 +165,6 @@ async def _process_and_reply_media(message: Message, sender_name: str, should_re
             await message.reply_sticker(matched_sticker_id)
             await db.append_chat_message(message.chat.id, f"{BOT_NAME}: [Sent {mood} sticker]")
         else:
-            await app.send_chat_action(message.chat.id, ChatAction.TYPING)
-            await asyncio.sleep(1.0)
             await message.reply_text(witty_reply)
             await db.append_chat_message(message.chat.id, f"{BOT_NAME}: {witty_reply}")
     except FloodWait as fw:
@@ -398,8 +393,6 @@ async def private_ai_chat(_, message: Message):
         reply_text = reply_text.split(":", 1)[1].strip()
 
     try:
-        await app.send_chat_action(chat_id, ChatAction.TYPING)
-        await asyncio.sleep(min(2.0, max(0.6, len(reply_text) * 0.03)))
         await message.reply_text(reply_text)
         await db.append_chat_message(chat_id, f"{BOT_NAME}: {reply_text}")
     except Exception as e:
@@ -427,7 +420,6 @@ async def group_ai_chat(_, message: Message):
         and message.reply_to_message.from_user.id == BOT_ID
     )
 
-    # Handle incoming stickers or photos in groups
     if message.sticker or message.photo:
         auto_on = await db.get_auto_chat()
         now = time.time()
@@ -485,8 +477,6 @@ async def group_ai_chat(_, message: Message):
         reply_text = reply_text.split(":", 1)[1].strip()
 
     try:
-        await app.send_chat_action(chat.id, ChatAction.TYPING)
-        await asyncio.sleep(min(2.5, max(0.8, len(reply_text) * 0.04)))
         await message.reply_text(reply_text)
         await db.append_chat_message(chat.id, f"{BOT_NAME}: {reply_text}")
     except FloodWait as fw:
