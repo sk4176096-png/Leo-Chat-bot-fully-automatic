@@ -114,7 +114,7 @@ class Database:
         doc = {
             "file_unique_id": file_unique_id,
             "file_id": file_id,
-            "mood": mood.lower().strip() or "attitude",
+            "mood": mood.lower().strip() or "funny",
             "desc": desc[:100],
         }
         if self.use_mongo:
@@ -128,7 +128,7 @@ class Database:
             self._write_json(data)
 
     async def get_matching_sticker(self, mood: str, exclude_unique_id: str = "") -> Optional[str]:
-        mood = mood.lower().strip() or "attitude"
+        mood = mood.lower().strip() or "funny"
         if self.use_mongo:
             matches = await self.stickers_col.find(
                 {"mood": mood, "file_unique_id": {"$ne": exclude_unique_id}},
