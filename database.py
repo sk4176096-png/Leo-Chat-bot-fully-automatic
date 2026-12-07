@@ -11,7 +11,7 @@ except ImportError:
 
 
 class Database:
-    """Stores allowed groups, permanent chat history, sticker bank, and bot settings in MongoDB or JSON."""
+    """Stores groups, chat history, sticker bank, permanent user memories, and settings."""
 
     def __init__(self, json_path: str = "data.json"):
         self.json_path = json_path
@@ -23,6 +23,7 @@ class Database:
             self.history_col = self.db["chat_history"]
             self.settings_col = self.db["settings"]
             self.stickers_col = self.db["stickers"]
+            self.memories_col = self.db["user_memories"]
         else:
             self._ensure_json()
 
@@ -34,6 +35,7 @@ class Database:
                         "groups": [],
                         "chat_history": {},
                         "stickers": [],
+                        "user_memories": {},
                         "settings": {"auto_chat": config.AUTO_CHAT_DEFAULT},
                     },
                     f,
@@ -47,6 +49,7 @@ class Database:
         data.setdefault("groups", [])
         data.setdefault("chat_history", {})
         data.setdefault("stickers", [])
+        data.setdefault("user_memories", {})
         data.setdefault("settings", {"auto_chat": config.AUTO_CHAT_DEFAULT})
         return data
 
@@ -111,7 +114,7 @@ class Database:
         doc = {
             "file_unique_id": file_unique_id,
             "file_id": file_id,
-            "mood": mood.lower().strip() or "funny",
+            "mood": mood.lower().strip() or "attitude",
             "desc": desc[:100],
         }
         if self.use_mongo:
@@ -125,7 +128,7 @@ class Database:
             self._write_json(data)
 
     async def get_matching_sticker(self, mood: str, exclude_unique_id: str = "") -> Optional[str]:
-        mood = mood.lower().strip() or "funny"
+        mood = mood.lower().strip() or "attitude"
         if self.use_mongo:
             matches = await self.stickers_col.find(
                 {"mood": mood, "file_unique_id": {"$ne": exclude_unique_id}},
@@ -156,6 +159,43 @@ class Database:
         if self.use_mongo:
             return await self.stickers_col.count_documents({})
         return len(self._read_json().get("stickers", []))
+
+    async def add_user_memory(self, user_id: int, name: str, fact: str) -> None:
+        fact = fact.strip()[:120]
+        if not fact:
+            return
+        if self.use_mongo:
+            await self.memories_col.update_one(
+                {"user_id": user_id},
+                {
+                    "$set": {"name": name},
+                    "$push": {"facts": {"$each": [fact], "$slice": -4}},
+                },
+                upsert=True,
+            )
+            return
+
+        data = self._read_json()
+        key = str(user_id)
+        entry = data["user_memories"].get(key, {"name": name, "facts": []})
+        entry["name"] = name
+        if fact not in entry["facts"]:
+            entry["facts"].append(fact)
+            entry["facts"] = entry["facts"][-4:]
+        data["user_memories"][key] = entry
+        self._write_json(data)
+
+    async def get_user_memory_text(self, user_id: int) -> str:
+        if self.use_mongo:
+            doc = await self.memories_col.find_one({"user_id": user_id}, {"_id": 0})
+            if doc and doc.get("facts"):
+                return f"{doc.get('name', 'User')}: " + "; ".join(doc["facts"])
+            return ""
+
+        entry = self._read_json().get("user_memories", {}).get(str(user_id))
+        if entry and entry.get("facts"):
+            return f"{entry.get('name', 'User')}: " + "; ".join(entry["facts"])
+        return ""
 
 
 db = Database()
