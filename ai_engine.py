@@ -1,8 +1,10 @@
+import base64
+import json
 import logging
 import os
 import random
 import time
-from typing import Dict, List
+from typing import Dict, List, Tuple
 import httpx
 import config
 
@@ -24,6 +26,15 @@ FALLBACK_REPLIES = [
     "ekdam sahi bola yaar",
     "haan haan bilkul",
 ]
+
+EMOJI_MOOD_MAP = {
+    "😂": "funny", "🤣": "funny", "😆": "funny", "😹": "funny", "💀": "roast",
+    "😎": "attitude", "🔥": "attitude", "😏": "attitude", "🙄": "attitude", "💅": "attitude",
+    "❤️": "love", "😍": "love", "🥰": "love", "😘": "love", "💕": "love", "💖": "love",
+    "😢": "sad", "😭": "sad", "💔": "sad", "🥺": "sad", "😞": "sad",
+    "😡": "angry", "🤬": "angry", "😤": "angry", "👊": "angry",
+    "👋": "greeting", "🙏": "greeting", "🤗": "greeting", "✌️": "greeting",
+}
 
 
 def _parse_keys(raw_list: List[str], is_groq: bool = False) -> List[str]:
@@ -96,6 +107,84 @@ def _build_system_prompt(bot_name: str, group_title: str) -> str:
         "3. Kabhi bhi robotic assistant jaisa mat bolo ('Main aapki kaise madad kar sakta hoon' bilkul mat likhna).\n"
         "4. Har baar alag aur natural jawab do jo pichli chat aur user ke message se directly juda ho."
     )
+
+
+def guess_mood_from_emoji(emoji: str) -> str:
+    if not emoji:
+        return "funny"
+    for ch in emoji:
+        if ch in EMOJI_MOOD_MAP:
+            return EMOJI_MOOD_MAP[ch]
+    return "funny"
+
+
+async def scan_sticker_or_photo(
+    image_bytes: bytes,
+    mime_type: str = "image/webp",
+    emoji: str = "",
+    bot_name: str = "Akshu",
+) -> Tuple[str, str, str]:
+    """
+    Scans a sticker or photo using Gemini Vision.
+    Returns (mood, short_description, witty_hinglish_reply).
+    """
+    global LAST_AI_ERROR
+    fallback_mood = guess_mood_from_emoji(emoji)
+    g_keys = _ready_keys(get_gemini_keys())
+    if not g_keys or not image_bytes:
+        return fallback_mood, f"Sticker {emoji}".strip(), "haha mast sticker hai yaar 😂"
+
+    b64_data = base64.b64encode(image_bytes).decode("utf-8")
+    prompt = (
+        f"Is Telegram sticker/meme image ko dhyan se scan karo (is par likha text aur expression padho). "
+        f"Sirf valid JSON format mein jawab do, koi extra text nahi:\n"
+        f'{{"mood": "attitude|funny|roast|love|sad|angry|greeting", '
+        f'"desc": "sticker mein kya likha/dikha hai (max 6 words)", '
+        f'"reply": "{bot_name} bankar is sticker ka ek savage/funny chhota Hinglish reply (max 15 words)"}}'
+    )
+
+    for idx, key in enumerate(g_keys, start=1):
+        try:
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"gemini-3.5-flash-lite:generateContent?key={key}"
+            )
+            payload = {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {"text": prompt},
+                            {"inlineData": {"mimeType": mime_type, "data": b64_data}},
+                        ],
+                    }
+                ],
+                "generationConfig": {"temperature": 0.7, "maxOutputTokens": 120},
+            }
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(url, json=payload)
+                if resp.status_code == 429:
+                    KEY_COOLDOWNS[key] = time.time() + 180.0
+                    raise RuntimeError("HTTP 429 Rate Limit")
+                if resp.status_code != 200:
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:140]}")
+                data = resp.json()
+                candidates = data.get("candidates", [])
+                if candidates:
+                    raw_text = candidates[0]["content"]["parts"][0]["text"].strip()
+                    clean_json = raw_text.replace("```json", "").replace("```", "").strip()
+                    parsed = json.loads(clean_json)
+                    mood = str(parsed.get("mood", fallback_mood)).lower().strip()
+                    desc = str(parsed.get("desc", "")).strip()
+                    reply = str(parsed.get("reply", "")).strip()
+                    LAST_AI_ERROR = ""
+                    return mood or fallback_mood, desc, reply or "haha kya baat hai 😂"
+        except Exception as e:
+            LAST_AI_ERROR = f"Vision Key #{idx}: {e}"
+            logger.warning(LAST_AI_ERROR)
+            continue
+
+    return fallback_mood, f"Sticker {emoji}".strip(), "haha sahi sticker bheja hai 😂"
 
 
 async def _call_gemini(prompt_text: str, system_prompt: str, api_key: str) -> str:
