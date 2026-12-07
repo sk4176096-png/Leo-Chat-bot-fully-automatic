@@ -46,7 +46,7 @@ def build_start_text(user_mention: str) -> str:
         f"**Hey {user_mention}, I'm {BOT_NAME}.**\n\n"
         f"**Tell me about your day, or bring your friends to any group for a round of fun chat. "
         f"We can pick up our chat here whenever you like.**\n\n"
-        f"**I can chat in private DM as well as groups! /panel manages admin controls.**"
+        f"**I can scan stickers/memes and reply with matching stickers in groups & DM! /panel manages admin controls.**"
     )
 
 
@@ -78,6 +78,7 @@ def build_start_kb(user_id: int) -> InlineKeyboardMarkup:
 
 async def build_panel_text() -> str:
     groups = await db.get_groups()
+    sticker_total = await db.count_stickers()
     auto_chat = await db.get_auto_chat()
     status_icon = "ON" if auto_chat else "OFF"
     warn_line = f"\n- **Last AI Warning:** `{ai_engine.LAST_AI_ERROR[:180]}`" if ai_engine.LAST_AI_ERROR else ""
@@ -85,6 +86,7 @@ async def build_panel_text() -> str:
         f"**{BOT_NAME} — AI Group Chat Control Panel**\n\n"
         f"- **Bot Mode:** Official Bot Token (Zero ID Ban Risk)\n"
         f"- **Connected Groups:** `{len(groups)}`\n"
+        f"- **Saved Sticker Bank:** `{sticker_total}` stickers\n"
         f"- **Real AI Group Chat:** `{status_icon}` ({ai_engine.get_engine_status()})\n"
         f"- **Database:** `{'MongoDB Permanent' if db.use_mongo else 'Local JSON'}`"
         f"{warn_line}\n\n"
@@ -108,6 +110,72 @@ async def build_panel_kb() -> InlineKeyboardMarkup:
             ],
         ]
     )
+
+
+async def _extract_image_bytes(message: Message) -> tuple[bytes, str]:
+    """Downloads static sticker, sticker thumbnail, or photo into memory for Vision scan."""
+    try:
+        if message.sticker:
+            if not message.sticker.is_animated and not message.sticker.is_video:
+                bio = await app.download_media(message.sticker.file_id, in_memory=True)
+                if bio:
+                    return bytes(bio.getbuffer()), "image/webp"
+            elif message.sticker.thumbs:
+                bio = await app.download_media(message.sticker.thumbs[0].file_id, in_memory=True)
+                if bio:
+                    return bytes(bio.getbuffer()), "image/jpeg"
+        elif message.photo:
+            bio = await app.download_media(message.photo.file_id, in_memory=True)
+            if bio:
+                return bytes(bio.getbuffer()), "image/jpeg"
+    except Exception as e:
+        logger.debug(f"Media download skipped: {e}")
+    return b"", ""
+
+
+async def _process_and_reply_media(message: Message, sender_name: str, should_reply: bool) -> None:
+    """Scans incoming sticker/photo, saves sticker to bank, and replies with matching sticker/text."""
+    emoji = message.sticker.emoji if (message.sticker and message.sticker.emoji) else ""
+    unique_id = message.sticker.file_unique_id if message.sticker else ""
+    file_id = message.sticker.file_id if message.sticker else ""
+
+    # If we shouldn't reply, still save static sticker quickly using emoji mood so bank grows fast
+    if not should_reply:
+        if file_id and unique_id:
+            quick_mood = ai_engine.guess_mood_from_emoji(emoji)
+            await db.save_sticker(unique_id, file_id, quick_mood, f"Sticker {emoji}".strip())
+        return
+
+    img_bytes, mime_type = await _extract_image_bytes(message)
+    mood, desc, witty_reply = await ai_engine.scan_sticker_or_photo(
+        image_bytes=img_bytes,
+        mime_type=mime_type,
+        emoji=emoji,
+        bot_name=BOT_NAME,
+    )
+
+    if file_id and unique_id:
+        await db.save_sticker(unique_id, file_id, mood, desc)
+
+    await db.append_chat_message(
+        message.chat.id,
+        f"{sender_name}: [Sticker/Photo: {desc or mood}]",
+    )
+
+    matched_sticker_id = await db.get_matching_sticker(mood, exclude_unique_id=unique_id)
+    try:
+        if matched_sticker_id:
+            await message.reply_sticker(matched_sticker_id)
+            await db.append_chat_message(message.chat.id, f"{BOT_NAME}: [Sent {mood} sticker]")
+        else:
+            await app.send_chat_action(message.chat.id, ChatAction.TYPING)
+            await asyncio.sleep(1.0)
+            await message.reply_text(witty_reply)
+            await db.append_chat_message(message.chat.id, f"{BOT_NAME}: {witty_reply}")
+    except FloodWait as fw:
+        await asyncio.sleep(fw.value + 1)
+    except Exception as e:
+        logger.debug(f"Media reply skipped: {e}")
 
 
 @app.on_message(filters.command("start"))
@@ -137,7 +205,7 @@ async def cmd_panel(_, message: Message):
         await message.reply_text(
             f"**{BOT_NAME} Commands:**\n"
             "**• /start — Main menu kholein**\n"
-            "**• Mujhe seedha message bhejein ya group mein add karke baat karein!**"
+            "**• Mujhe seedha message ya sticker bhejein, main usi type ka reply dungi!**"
         )
         return
     await message.reply_text(await build_panel_text(), reply_markup=await build_panel_kb())
@@ -153,7 +221,7 @@ async def on_panel_cb(_, query: CallbackQuery):
     if data == "chat_with_me":
         await query.answer(f"{BOT_NAME} ready hai!")
         await query.message.reply_text(
-            f"**Haan {mention}, bolo kya haal hai? Kuch bhi likho, main yahin hoon baat karne ke liye!**"
+            f"**Haan {mention}, bolo kya haal hai? Kuch bhi likho ya sticker bhejo, main yahin hoon!**"
         )
         return
 
@@ -165,7 +233,7 @@ async def on_panel_cb(_, query: CallbackQuery):
             "**• /panel — Admin control panel**\n"
             "**• /testai — Check AI engine status**\n"
             "**• /broadcast <msg> — Send message to all groups**\n\n"
-            "**Tip: Group mein bina command ke normal message likho, main khud reply karungi!**"
+            "**Tip: Group mein sticker ya photo bhejo, main scan karke usi mood ka sticker wapas bhejungi!**"
         )
         await query.message.edit_text(
             cmd_text,
@@ -180,7 +248,7 @@ async def on_panel_cb(_, query: CallbackQuery):
         await query.message.edit_text(
             f"**How to use {BOT_NAME}:**\n\n"
             "**1. Add to a group button par click karke mujhe apne group mein add karein.**\n"
-            "**2. Group mein normal baat karein ya mujhe reply/mention karein — main Hinglish mein reply karungi!**",
+            "**2. Group mein normal baat karein ya sticker bhejein — main scan karke usi type ka reply dungi!**",
             reply_markup=InlineKeyboardMarkup(
                 [[InlineKeyboardButton("Back", callback_data="back_start")]]
             ),
@@ -196,7 +264,6 @@ async def on_panel_cb(_, query: CallbackQuery):
         )
         return
 
-    # Admin-only callbacks below
     if not is_owner(uid):
         await query.answer("Sirf owner use kar sakta hai.", show_alert=True)
         return
@@ -292,6 +359,16 @@ async def cmd_broadcast(_, message: Message):
     await status_msg.edit_text(f"Broadcast Complete!\n- Sent: `{sent}`\n- Failed: `{failed}`")
 
 
+@app.on_message(filters.private & (filters.sticker | filters.photo))
+async def private_sticker_or_photo(_, message: Message):
+    sender_name = (
+        message.from_user.first_name
+        if message.from_user and message.from_user.first_name
+        else "Dost"
+    )
+    await _process_and_reply_media(message, sender_name, should_reply=True)
+
+
 @app.on_message(filters.private & filters.text & ~filters.command(["start", "panel", "help", "testai", "broadcast"]))
 async def private_ai_chat(_, message: Message):
     if not message.text:
@@ -338,25 +415,42 @@ async def group_ai_chat(_, message: Message):
     title = chat.title or f"Group {chat.id}"
     await db.register_group(chat.id, title)
 
-    if not message.text or message.text.startswith("/"):
-        return
-
     sender_name = (
         message.from_user.first_name
         if message.from_user and message.from_user.first_name
         else "Member"
     )
 
-    history = await db.append_chat_message(chat.id, f"{sender_name}: {message.text}")
-
-    if not await db.get_auto_chat():
-        return
-
     is_replied = bool(
         message.reply_to_message
         and message.reply_to_message.from_user
         and message.reply_to_message.from_user.id == BOT_ID
     )
+
+    # Handle incoming stickers or photos in groups
+    if message.sticker or message.photo:
+        auto_on = await db.get_auto_chat()
+        now = time.time()
+        should_reply = auto_on and (
+            is_replied
+            or (
+                random.random() < config.CHAT_REPLY_CHANCE
+                and (now - LAST_GROUP_REPLY.get(chat.id, 0.0) >= config.CHAT_COOLDOWN)
+            )
+        )
+        if should_reply:
+            LAST_GROUP_REPLY[chat.id] = now
+        await _process_and_reply_media(message, sender_name, should_reply=should_reply)
+        return
+
+    if not message.text or message.text.startswith("/"):
+        return
+
+    history = await db.append_chat_message(chat.id, f"{sender_name}: {message.text}")
+
+    if not await db.get_auto_chat():
+        return
+
     txt_lower = message.text.lower()
     is_mentioned = (
         BOT_NAME.lower() in txt_lower
