@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import random
+import re
 import tempfile
 import time
 from typing import Dict
@@ -41,7 +42,15 @@ LAST_GROUP_REPLY: Dict[int, float] = {}
 
 UPDATES_URL = os.getenv("UPDATES_URL", "https://t.me/Telegram").strip()
 SUPPORT_URL = os.getenv("SUPPORT_URL", "https://t.me/Telegram").strip()
-VOICE_NAME = os.getenv("TTS_VOICE", "hi-IN-SwaraNeural").strip()
+
+# Realistic sweet & expressive female voice settings
+VOICE_NAME = os.getenv("TTS_VOICE", "en-IN-NeerjaExpressiveNeural").strip()
+VOICE_PITCH = os.getenv("TTS_PITCH", "+18Hz").strip()
+VOICE_RATE = os.getenv("TTS_RATE", "+4%").strip()
+
+# Balanced natural reply speed (neither slow nor spammy)
+PERFECT_COOLDOWN = float(os.getenv("CHAT_COOLDOWN", "1.2"))
+PERFECT_REPLY_CHANCE = float(os.getenv("CHAT_REPLY_CHANCE", "0.75"))
 
 
 def is_owner(user_id: int) -> bool:
@@ -53,7 +62,7 @@ def build_start_text(user_mention: str) -> str:
         f"**Hey {user_mention}, I'm {BOT_NAME}.**\n\n"
         f"**Tell me about your day, or bring your friends to any group for a round of fun chat. "
         f"We can pick up our chat here whenever you like.**\n\n"
-        f"**I reply with attitude, female voice notes, sticker scans & fun games! /panel manages admin controls.**"
+        f"**I reply with sweet vibes, realistic female voice notes, sticker scans & fun games! /panel manages admin controls.**"
     )
 
 
@@ -94,7 +103,8 @@ async def build_panel_text() -> str:
         f"- **Bot Mode:** Official Bot Token (Zero ID Ban Risk)\n"
         f"- **Connected Groups:** `{len(groups)}`\n"
         f"- **Saved Sticker Bank:** `{sticker_total}` stickers\n"
-        f"- **Voice Note Engine:** `{'Active (Swara)' if edge_tts else 'Disabled'}`\n"
+        f"- **Voice Note Engine:** `{'Realistic Female (' + VOICE_NAME + ')' if edge_tts else 'Disabled'}`\n"
+        f"- **Reply Speed:** `Balanced ({PERFECT_COOLDOWN}s cooldown, {int(PERFECT_REPLY_CHANCE * 100)}% chance)`\n"
         f"- **Real AI Group Chat:** `{status_icon}` ({ai_engine.get_engine_status()})\n"
         f"- **Database:** `{'MongoDB Permanent' if db.use_mongo else 'Local JSON'}`"
         f"{warn_line}\n\n"
@@ -120,16 +130,49 @@ async def build_panel_kb() -> InlineKeyboardMarkup:
     )
 
 
+def _prepare_natural_speech(text: str) -> str:
+    """Cleans symbols/emojis and adds natural micro-pauses for realistic human speech."""
+    clean = text.replace("||", "... ").strip()
+    clean = re.sub(r"[*_`~#]", "", clean)
+    clean = re.sub(
+        r"[\U00010000-\U0010ffff\u2600-\u27bf\u200d\ufe0f]",
+        "",
+        clean,
+        flags=re.UNICODE,
+    )
+    replacements = {
+        r"\bnhi\b": "nahi",
+        r"\bkyu\b": "kyun",
+        r"\bkya\b": "kyaa",
+        r"\bplz\b": "please",
+        r"\bu\b": "tum",
+        r"\br\b": "ho",
+        r"\bmsg\b": "message",
+        r"\bgf\b": "girlfriend",
+        r"\bbf\b": "boyfriend",
+    }
+    for pattern, repl in replacements.items():
+        clean = re.sub(pattern, repl, clean, flags=re.IGNORECASE)
+    return re.sub(r"\s{2,}", " ", clean).strip()
+
+
 async def _send_female_voice_reply(message: Message, text: str) -> bool:
-    """Converts Hinglish reply into a female Indian voice note using edge-tts."""
+    """Converts Hinglish reply into a realistic, natural female voice note."""
     if not edge_tts or not text:
         return False
-    clean_speech = text.replace("||", ", ").strip()
+    speech_text = _prepare_natural_speech(text)
+    if not speech_text:
+        return False
     tmp_path = ""
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=".ogg") as tmp:
             tmp_path = tmp.name
-        communicate = edge_tts.Communicate(clean_speech, VOICE_NAME)
+        communicate = edge_tts.Communicate(
+            speech_text,
+            VOICE_NAME,
+            pitch=VOICE_PITCH,
+            rate=VOICE_RATE,
+        )
         await communicate.save(tmp_path)
         await app.send_chat_action(message.chat.id, ChatAction.RECORD_AUDIO)
         await message.reply_voice(tmp_path)
@@ -146,10 +189,9 @@ async def _send_female_voice_reply(message: Message, text: str) -> bool:
 
 
 async def _maybe_react(message: Message, is_owner_msg: bool) -> None:
-    """Occasionally adds a subtle reaction to incoming messages."""
-    if random.random() > 0.22:
+    if random.random() > 0.25:
         return
-    emoji = random.choice(["❤️", "😘"]) if is_owner_msg else random.choice(["🙄", "😂", "🔥"])
+    emoji = random.choice(["❤️", "😘"]) if is_owner_msg else random.choice(["😊", "😂", "❤️"])
     try:
         await app.send_reaction(message.chat.id, message.id, emoji)
     except Exception:
@@ -166,7 +208,7 @@ async def _send_split_reply(message: Message, raw_reply: str, chat_id: int) -> N
         if idx == 0:
             await message.reply_text(part)
         else:
-            await asyncio.sleep(0.45)
+            await asyncio.sleep(0.55)
             await app.send_message(chat_id, part)
         await db.append_chat_message(chat_id, f"{BOT_NAME}: {part}")
 
@@ -262,7 +304,7 @@ async def cmd_panel(_, message: Message):
         await message.reply_text(
             f"**{BOT_NAME} Commands:**\n"
             "**• /start — Main menu kholein**\n"
-            "**• /roast — Kisi ki beizzati karein**\n"
+            "**• /roast — Light-hearted funny joke**\n"
             "**• /ship — Love meter check karein**\n"
             "**• /td — Truth ya Dare khelein**"
         )
@@ -294,7 +336,7 @@ async def on_member_join(_, message: Message):
         return
     for member in message.new_chat_members:
         if member.id == BOT_ID:
-            await message.reply_text(f"Lo {BOT_NAME} aa gayi, ab sab tameez se baat karna.")
+            await message.reply_text(f"Hello sabko! Main {BOT_NAME} aa gayi hoon, ab mast baatein karenge.")
             return
         name = member.first_name or "Naya Member"
         msg = await ai_engine.generate_welcome_bye("welcome", name, bot_name=BOT_NAME)
@@ -325,7 +367,7 @@ async def on_panel_cb(_, query: CallbackQuery):
         greet = (
             f"**Haan babu {mention}, bolo kya haal hai? Kuch bhi likho ya voice bhejo!**"
             if is_owner(uid)
-            else f"**Haan {mention}, bolo kya kaam hai? Kuch likho ya sticker bhejo.**"
+            else f"**Haan {mention}, bolo kya haal hai? Kuch likho ya sticker bhejo, achhe se baat karenge!**"
         )
         await query.message.reply_text(greet)
         return
@@ -335,7 +377,7 @@ async def on_panel_cb(_, query: CallbackQuery):
         cmd_text = (
             f"**{BOT_NAME} — All Commands**\n\n"
             "**• /start — Start screen & menu**\n"
-            "**• /roast @user — Savage roast**\n"
+            "**• /roast @user — Funny joke**\n"
             "**• /ship @u1 @u2 — Love compatibility**\n"
             "**• /td — Truth or Dare**\n"
             "**• /panel — Admin control panel**\n"
@@ -494,6 +536,49 @@ async def private_voice_reply(_, message: Message):
         await _send_split_reply(message, reply_text, message.chat.id)
 
 
+@app.on_message(filters.private & filters.text & ~filters.command(["start", "panel", "help", "testai", "broadcast", "roast", "ship", "td"]))
+async def private_ai_chat(_, message: Message):
+    if not message.text:
+        return
+    chat_id = message.chat.id
+    uid = message.from_user.id if message.from_user else 0
+    owner_flag = is_owner(uid)
+    sender_name = "Leo" if owner_flag else (message.from_user.first_name if message.from_user else "Dost")
+
+    fact = ai_engine.extract_notable_fact(message.text)
+    if fact and uid:
+        await db.add_user_memory(uid, sender_name, fact)
+    mem_text = await db.get_user_memory_text(uid) if uid else ""
+
+    history = await db.append_chat_message(chat_id, f"{sender_name}: {message.text}")
+    replied_context = ""
+    if message.reply_to_message and message.reply_to_message.text:
+        replied_context = message.reply_to_message.text[:120]
+
+    reply_text = await ai_engine.generate_reply(
+        history=history,
+        sender_name=sender_name,
+        user_text=message.text,
+        bot_name=BOT_NAME,
+        group_title="Private DM",
+        replied_context=replied_context,
+        chat_id=chat_id,
+        is_owner_msg=owner_flag,
+        memory_note=mem_text,
+    )
+
+    low = message.text.lower()
+    wants_voice = any(w in low for w in ("bol kar", "voice", "awaaz", "audio", "sunao"))
+    if wants_voice and await _send_female_voice_reply(message, reply_text):
+        await db.append_chat_message(chat_id, f"{BOT_NAME}: [Voice Note]")
+        return
+
+    try:
+        await _send_split_reply(message, reply_text, chat_id)
+    except Exception as e:
+        logger.debug(f"DM reply skipped: {e}")
+
+
 @app.on_message(filters.group & ~filters.me)
 async def group_ai_chat(_, message: Message):
     chat = message.chat
@@ -521,8 +606,8 @@ async def group_ai_chat(_, message: Message):
         should_reply = auto_on and (
             is_replied
             or (
-                random.random() < config.CHAT_REPLY_CHANCE
-                and (now - LAST_GROUP_REPLY.get(chat.id, 0.0) >= config.CHAT_COOLDOWN)
+                random.random() < PERFECT_REPLY_CHANCE
+                and (now - LAST_GROUP_REPLY.get(chat.id, 0.0) >= PERFECT_COOLDOWN)
             )
         )
         if should_reply:
@@ -534,7 +619,7 @@ async def group_ai_chat(_, message: Message):
         if not await db.get_auto_chat():
             return
         now = time.time()
-        if is_replied or (now - LAST_GROUP_REPLY.get(chat.id, 0.0) >= config.CHAT_COOLDOWN):
+        if is_replied or (now - LAST_GROUP_REPLY.get(chat.id, 0.0) >= PERFECT_COOLDOWN):
             LAST_GROUP_REPLY[chat.id] = now
             reply_text = await ai_engine.generate_reply(
                 history=[],
@@ -568,7 +653,6 @@ async def group_ai_chat(_, message: Message):
         or (BOT_USERNAME and f"@{BOT_USERNAME.lower()}" in txt_lower)
     )
 
-    # Leo Possessive / Jealousy Mode trigger
     replied_to_owner = bool(
         message.reply_to_message
         and message.reply_to_message.from_user
@@ -576,13 +660,13 @@ async def group_ai_chat(_, message: Message):
         and message.reply_to_message.from_user.id == config.OWNER_ID
     )
     mentions_leo = (not owner_flag) and ("leo" in txt_lower or replied_to_owner)
-    is_jealous_alert = mentions_leo and (random.random() < 0.70)
+    is_jealous_alert = mentions_leo and (random.random() < 0.65)
 
     now = time.time()
-    if not (is_replied or is_mentioned or is_jealous_alert or random.random() < config.CHAT_REPLY_CHANCE):
+    if not (is_replied or is_mentioned or is_jealous_alert or random.random() < PERFECT_REPLY_CHANCE):
         return
 
-    if not (is_replied or is_jealous_alert) and (now - LAST_GROUP_REPLY.get(chat.id, 0.0) < config.CHAT_COOLDOWN):
+    if not (is_replied or is_mentioned or is_jealous_alert) and (now - LAST_GROUP_REPLY.get(chat.id, 0.0) < PERFECT_COOLDOWN):
         return
 
     LAST_GROUP_REPLY[chat.id] = now
