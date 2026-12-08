@@ -35,10 +35,10 @@ GROUP_FALLBACK_REPLIES = [
 
 SAVAGE_ABUSE_FALLBACKS = [
     "tera baap bhi tujhe dekh kar rota hoga ki kaisi aulad paida kar li, ja pehle apni mummy se tameez seekh kar aa.",
-    "lagta hai tere papa ne bachpan mein thik se tameez nahi sikhayi, ghar ja kar apni behen se pooch ladkiyon se kaise baat karte hain.",
-    "teri mummy ko pata chala na ki unka ladka group mein ladkiyon se badtameezi karta hai, toh bahut daant padegi.",
+    "lagta hai tere papa ne bachpan mein belt se thik se ilaj nahi kiya, ghar ja kar apni behen se pooch ladkiyon se kaise baat karte hain.",
+    "teri mummy ko pata chala na ki unka ladka group mein ladkiyon ko gaali deta hai, toh chappal se maarengi.",
     "apne baap ke paison ka internet phoonk kar yahan bakwas mat kar, ja apni mummy ke pallu mein chhup ja.",
-    "teri behen bhi sharma jaye teri yeh baatein sun kar, papa ne yahi sanskar diye hain kya tujhe?",
+    "teri behen bhi sharma jaye teri yeh ghatiya baatein sun kar, papa ne yahi sanskar diye hain kya tujhe?",
 ]
 
 ABUSE_KEYWORDS = (
@@ -213,11 +213,11 @@ def _build_system_prompt(
         )
     elif is_abuse_alert:
         role_rule = (
-            "4. SAVAGE COUNTER-ROAST MODE: Is user ne tumhe gaali di hai ya badtameezi ki hai! "
-            "Ab sweet mat bano — witty aur savage Hinglish comedy roast mein iski bolti band karo "
-            "aur iske gharwalon (mummy, papa, behen) ke sanskar par funny taana maaro "
-            "(jaise 'ja pehle apni mummy se tameez seekh kar aa', 'papa ko pata chala toh daant padegi'). "
-            "Sharp Hinglish mein reply do, 'bhai' bilkul mat bolna.\n"
+            "4. SAVAGE COUNTER-ROAST MODE: Is ladke ne tumhe gaali di hai ya badtameezi ki hai! "
+            "Ab bilkul sweet mat bano — ekdum khatarnak savage Hinglish mein iski beizzati (roast) karo "
+            "aur iske mummy, papa aur behen ke sanskar par taana maarte hue iski bolti band kar do "
+            "(jaise 'tera baap bhi tujhe dekh kar rota hoga', 'ja apni mummy se tameez seekh', 'behen ko pata chala toh kya kahegi'). "
+            "Sharp, hard-hitting aur street-smart Hinglish mein reply do, 'bhai' bilkul mat bolna.\n"
         )
     elif is_jealous_alert:
         role_rule = (
@@ -257,7 +257,7 @@ async def scan_sticker_or_photo(
     image_bytes: bytes,
     mime_type: str = "image/webp",
     emoji: str = "",
-    bot_name: str = "Keo",
+    bot_name: str = "Akshu",
     is_owner_msg: bool = False,
 ) -> Tuple[str, str, str]:
     global LAST_AI_ERROR
@@ -281,95 +281,89 @@ async def scan_sticker_or_photo(
         f'"reply": "{bot_name} ka chhota Hinglish reply (max 15 words, bina emoji ke)"}}'
     )
 
-    gemini_models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
     for idx, key in enumerate(g_keys, start=1):
-        for model_name in gemini_models:
-            try:
-                url = (
-                    "https://generativelanguage.googleapis.com/v1beta/models/"
-                    f"{model_name}:generateContent?key={key}"
-                )
-                payload = {
-                    "contents": [
-                        {
-                            "role": "user",
-                            "parts": [
-                                {"text": prompt},
-                                {"inlineData": {"mimeType": mime_type, "data": b64_data}},
-                            ],
-                        }
-                    ],
-                    "generationConfig": {"temperature": 0.7, "maxOutputTokens": 120},
-                }
-                async with httpx.AsyncClient(timeout=15.0) as client:
-                    resp = await client.post(url, json=payload)
-                    if resp.status_code == 429:
-                        KEY_COOLDOWNS[key] = time.time() + 180.0
-                        raise RuntimeError("HTTP 429 Rate Limit")
-                    if resp.status_code != 200:
-                        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:140]}")
-                    data = resp.json()
-                    candidates = data.get("candidates", [])
-                    if candidates:
-                        raw_text = candidates[0]["content"]["parts"][0]["text"].strip()
-                        clean_json = raw_text.replace("```json", "").replace("```", "").strip()
-                        parsed = json.loads(clean_json)
-                        mood = str(parsed.get("mood", fallback_mood)).lower().strip()
-                        desc = str(parsed.get("desc", "")).strip()
-                        reply = _limit_emojis(str(parsed.get("reply", "")).strip())
-                        LAST_AI_ERROR = ""
-                        return mood or fallback_mood, desc, reply or default_reply
-            except Exception as e:
-                LAST_AI_ERROR = f"Vision Key #{idx} ({model_name}): {e}"
-                logger.warning(LAST_AI_ERROR)
-                if "429" in str(e):
-                    break
-                continue
+        try:
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"gemini-3.5-flash-lite:generateContent?key={key}"
+            )
+            payload = {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {"text": prompt},
+                            {"inlineData": {"mimeType": mime_type, "data": b64_data}},
+                        ],
+                    }
+                ],
+                "generationConfig": {"temperature": 0.7, "maxOutputTokens": 120},
+            }
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(url, json=payload)
+                if resp.status_code == 429:
+                    KEY_COOLDOWNS[key] = time.time() + 180.0
+                    raise RuntimeError("HTTP 429 Rate Limit")
+                if resp.status_code != 200:
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:140]}")
+                data = resp.json()
+                candidates = data.get("candidates", [])
+                if candidates:
+                    raw_text = candidates[0]["content"]["parts"][0]["text"].strip()
+                    clean_json = raw_text.replace("```json", "").replace("```", "").strip()
+                    parsed = json.loads(clean_json)
+                    mood = str(parsed.get("mood", fallback_mood)).lower().strip()
+                    desc = str(parsed.get("desc", "")).strip()
+                    reply = _limit_emojis(str(parsed.get("reply", "")).strip())
+                    LAST_AI_ERROR = ""
+                    return mood or fallback_mood, desc, reply or default_reply
+        except Exception as e:
+            LAST_AI_ERROR = f"Vision Key #{idx}: {e}"
+            logger.warning(LAST_AI_ERROR)
+            continue
 
     return fallback_mood, f"Sticker {emoji}".strip(), default_reply
 
 
 async def _call_gemini(prompt_text: str, system_prompt: str, api_key: str) -> str:
-    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
-    last_err = None
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-3.5-flash-lite:generateContent?key={api_key}"
+    )
+    payload = {
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
+        "generationConfig": {"temperature": 0.9, "maxOutputTokens": 110},
+        "safetySettings": [
+            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+        ],
+    }
     async with httpx.AsyncClient(timeout=15.0) as client:
-        for model_name in models:
-            try:
-                url = (
-                    "https://generativelanguage.googleapis.com/v1beta/models/"
-                    f"{model_name}:generateContent?key={api_key}"
-                )
-                payload = {
-                    "systemInstruction": {"parts": [{"text": system_prompt}]},
-                    "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
-                    "generationConfig": {"temperature": 0.9, "maxOutputTokens": 110},
-                }
-                resp = await client.post(url, json=payload)
-                if resp.status_code == 429:
-                    KEY_COOLDOWNS[api_key] = time.time() + 180.0
-                    raise RuntimeError("HTTP 429 Rate Limit")
-                if resp.status_code != 200:
-                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:160]}")
-                data = resp.json()
-                candidates = data.get("candidates", [])
-                if candidates:
-                    parts = candidates[0].get("content", {}).get("parts", [])
-                    if parts and parts[0].get("text"):
-                        return parts[0]["text"].strip()
-            except Exception as e:
-                last_err = e
-                if "429" in str(e):
-                    break
-                continue
-    if last_err:
-        raise last_err
-    return ""async def _call_groq(prompt_text: str, system_prompt: str, api_key: str) -> str:
+        resp = await client.post(url, json=payload)
+        if resp.status_code == 429:
+            KEY_COOLDOWNS[api_key] = time.time() + 180.0
+            raise RuntimeError("HTTP 429 Rate Limit")
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:160]}")
+        data = resp.json()
+        candidates = data.get("candidates", [])
+        if candidates:
+            parts = candidates[0].get("content", {}).get("parts", [])
+            if parts and parts[0].get("text"):
+                return parts[0]["text"].strip()
+    return ""
+
+
+async def _call_groq(prompt_text: str, system_prompt: str, api_key: str) -> str:
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     models = [
         "llama-3.3-70b-versatile",
-        "llama-3.1-8b-instant",
         "meta-llama/llama-4-scout-17b-16e-instruct",
+        "qwen/qwen3-32b",
     ]
     last_err = None
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -398,8 +392,6 @@ async def _call_gemini(prompt_text: str, system_prompt: str, api_key: str) -> st
                         return text
             except Exception as e:
                 last_err = e
-                if "429" in str(e):
-                    break
                 continue
     if last_err:
         raise last_err
@@ -463,8 +455,8 @@ async def generate_reply(
 
     if abuse_detected:
         prompt_text = (
-            f"Group mein {sender_name} ne badtameezi likhi: \"{user_text}\"\n"
-            f"{bot_name} bankar uske mummy, papa aur behen ke sanskar par funny savage counter-roast likho:"
+            f"Group mein {sender_name} ne tumhe gaali/badtameezi likhi: \"{user_text}\"\n"
+            f"{bot_name} bankar uske mummy, papa aur behen ka taana maarte hue ekdum savage counter-roast likho:"
         )
     else:
         prompt_text = (
@@ -492,13 +484,13 @@ async def generate_reply(
     return chosen
 
 
-async def generate_game_reply(mode: str, target1: str, target2: str = "", bot_name: str = "Keo") -> str:
+async def generate_game_reply(mode: str, target1: str, target2: str = "", bot_name: str = "Akshu") -> str:
     sys_p = (
         f"Tum {bot_name} ho — savage, witty aur tez-tarrar Indian ladki. "
-        "Hinglish mein chhota aur funny roast/jawab do (max 25 words, bina emoji ke, 'bhai' bilkul mat bolna)."
+        "Hinglish mein chhota aur khatarnak roast/jawab do (max 25 words, bina emoji ke, 'bhai' bilkul mat bolna)."
     )
     if mode == "roast":
-        p = f"'{target1}' par ek funny savage roast sunao jismein uske gharwalon (mummy/papa/behen) ka halka-phulka taana ho."
+        p = f"'{target1}' par ek savage roast sunao jismein uske gharwalon (mummy/papa/behen) ka funny taana ho."
     elif mode == "ship":
         pct = random.randint(45, 99)
         p = f"'{target1}' aur '{target2}' ka love meter {pct}% aaya hai. Is par ek cute aur funny commentary likho (percentage zaroor likhna)."
@@ -515,7 +507,7 @@ async def generate_game_reply(mode: str, target1: str, target2: str = "", bot_na
     return f"{target1}, sach batao aaj sabse zyada kiske baare mein soch rahe the?"
 
 
-async def generate_welcome_bye(event_type: str, member_name: str, bot_name: str = "Keo") -> str:
+async def generate_welcome_bye(event_type: str, member_name: str, bot_name: str = "Akshu") -> str:
     sys_p = (
         f"Tum {bot_name} ho — bahut sweet aur welcoming Indian ladki. "
         "Hinglish mein sirf 1 chhoti pyari line likho (max 15 words, bina emoji ke, 'bhai' mat bolna)."
@@ -531,6 +523,3 @@ async def generate_welcome_bye(event_type: str, member_name: str, bot_name: str 
     if event_type == "welcome":
         return f"Welcome {member_name}! Group mein aane ke liye shukriya, achhe se baatein karna."
     return f"Take care {member_name}, phir milenge group mein!"
-    
-
-    
