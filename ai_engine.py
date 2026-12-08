@@ -15,6 +15,9 @@ KEY_COOLDOWNS: Dict[str, float] = {}
 LAST_FALLBACK: Dict[int, str] = {}
 LAST_AI_ERROR: str = ""
 
+_CACHED_GEMINI_MODELS: Tuple[float, List[str]] = (0.0, [])
+_CACHED_GROQ_MODELS: Tuple[float, List[str]] = (0.0, [])
+
 OWNER_FALLBACK_REPLIES = [
     "haan bolo Leo, kya kar rahe ho abhi?",
     "arre babu, aaj badi yaad aa rahi hai tumhari",
@@ -253,6 +256,126 @@ def guess_mood_from_emoji(emoji: str) -> str:
     return "funny"
 
 
+async def _get_active_gemini_models(client: httpx.AsyncClient, api_key: str) -> List[str]:
+    """Auto-discovers active Gemini chat/vision models from Google API so 404 never happens."""
+    global _CACHED_GEMINI_MODELS
+    now = time.time()
+    if _CACHED_GEMINI_MODELS[1] and (now - _CACHED_GEMINI_MODELS[0]) < 3600:
+        return _CACHED_GEMINI_MODELS[1]
+
+    fallback = [
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-2.5-pro",
+    ]
+    try:
+        resp = await client.get(
+            f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}",
+            timeout=10.0,
+        )
+        if resp.status_code == 200:
+            items = resp.json().get("models", [])
+            valid: List[str] = []
+            for m in items:
+                methods = m.get("supportedGenerationMethods", [])
+                if "generateContent" not in methods:
+                    continue
+                name = m.get("name", "").replace("models/", "")
+                low = name.lower()
+                if "gemini" not in low:
+                    continue
+                if any(x in low for x in ("embedding", "imagen", "veo", "tts", "audio", "robotics", "computer-use", "deep-research")):
+                    continue
+                valid.append(name)
+
+            def _score(n: str) -> int:
+                nl = n.lower()
+                s = 0
+                if "flash" in nl:
+                    s += 50
+                if "lite" in nl:
+                    s += 10
+                if "3.1" in nl:
+                    s += 40
+                elif "3" in nl:
+                    s += 35
+                elif "2.5" in nl:
+                    s += 20
+                if "exp" in nl or "001" in nl:
+                    s -= 5
+                return -s
+
+            valid.sort(key=_score)
+            if valid:
+                chosen = valid[:4]
+                _CACHED_GEMINI_MODELS = (now, chosen)
+                logger.info(f"Active Gemini models discovered: {chosen}")
+                return chosen
+    except Exception as e:
+        logger.warning(f"Gemini model list fetch failed: {e}")
+
+    return fallback
+
+
+async def _get_active_groq_models(client: httpx.AsyncClient, api_key: str) -> List[str]:
+    """Auto-discovers active Groq text chat models from Groq API so 404 never happens."""
+    global _CACHED_GROQ_MODELS
+    now = time.time()
+    if _CACHED_GROQ_MODELS[1] and (now - _CACHED_GROQ_MODELS[0]) < 3600:
+        return _CACHED_GROQ_MODELS[1]
+
+    fallback = [
+        "llama-3.3-70b-versatile",
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "openai/gpt-oss-20b",
+    ]
+    try:
+        resp = await client.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=10.0,
+        )
+        if resp.status_code == 200:
+            items = resp.json().get("data", [])
+            valid: List[str] = []
+            for m in items:
+                if not m.get("active", True):
+                    continue
+                mid = m.get("id", "")
+                low = mid.lower()
+                if any(x in low for x in ("whisper", "tts", "guard", "embed", "rerank", "vision-preview", "orpheus")):
+                    continue
+                valid.append(mid)
+
+            def _score(n: str) -> int:
+                nl = n.lower()
+                s = 0
+                if "llama-3.3-70b" in nl:
+                    s += 60
+                elif "llama-4" in nl:
+                    s += 55
+                elif "gpt-oss" in nl:
+                    s += 50
+                elif "70b" in nl:
+                    s += 45
+                elif "32b" in nl or "20b" in nl or "17b" in nl:
+                    s += 40
+                elif "8b" in nl:
+                    s += 30
+                return -s
+
+            valid.sort(key=_score)
+            if valid:
+                chosen = valid[:4]
+                _CACHED_GROQ_MODELS = (now, chosen)
+                logger.info(f"Active Groq models discovered: {chosen}")
+                return chosen
+    except Exception as e:
+        logger.warning(f"Groq model list fetch failed: {e}")
+
+    return fallback
+
+
 async def scan_sticker_or_photo(
     image_bytes: bytes,
     mime_type: str = "image/webp",
@@ -281,54 +404,58 @@ async def scan_sticker_or_photo(
         f'"reply": "{bot_name} ka chhota Hinglish reply (max 15 words, bina emoji ke)"}}'
     )
 
-    for idx, key in enumerate(g_keys, start=1):
-        try:
-            url = (
-                "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"gemini-2.5-flash:generateContent?key={key}"
-            )
-            payload = {
-                "contents": [
-                    {
-                        "role": "user",
-                        "parts": [
-                            {"text": prompt},
-                            {"inlineData": {"mimeType": mime_type, "data": b64_data}},
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        models = await _get_active_gemini_models(client, g_keys[0])
+        for idx, key in enumerate(g_keys, start=1):
+            for model_name in models:
+                try:
+                    url = (
+                        "https://generativelanguage.googleapis.com/v1beta/models/"
+                        f"{model_name}:generateContent?key={key}"
+                    )
+                    payload = {
+                        "contents": [
+                            {
+                                "role": "user",
+                                "parts": [
+                                    {"text": prompt},
+                                    {"inlineData": {"mimeType": mime_type, "data": b64_data}},
+                                ],
+                            }
                         ],
+                        "generationConfig": {"temperature": 0.7, "maxOutputTokens": 120},
                     }
-                ],
-                "generationConfig": {"temperature": 0.7, "maxOutputTokens": 120},
-            }
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(url, json=payload)
-                if resp.status_code == 429:
-                    KEY_COOLDOWNS[key] = time.time() + 180.0
-                    raise RuntimeError("HTTP 429 Rate Limit")
-                if resp.status_code != 200:
-                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:140]}")
-                data = resp.json()
-                candidates = data.get("candidates", [])
-                if candidates:
-                    raw_text = candidates[0]["content"]["parts"][0]["text"].strip()
-                    clean_json = raw_text.replace("```json", "").replace("```", "").strip()
-                    parsed = json.loads(clean_json)
-                    mood = str(parsed.get("mood", fallback_mood)).lower().strip()
-                    desc = str(parsed.get("desc", "")).strip()
-                    reply = _limit_emojis(str(parsed.get("reply", "")).strip())
-                    LAST_AI_ERROR = ""
-                    return mood or fallback_mood, desc, reply or default_reply
-        except Exception as e:
-            LAST_AI_ERROR = f"Vision Key #{idx}: {e}"
-            logger.warning(LAST_AI_ERROR)
-            continue
+                    resp = await client.post(url, json=payload)
+                    if resp.status_code == 429:
+                        KEY_COOLDOWNS[key] = time.time() + 180.0
+                        raise RuntimeError("HTTP 429 Rate Limit")
+                    if resp.status_code != 200:
+                        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:140]}")
+                    data = resp.json()
+                    candidates = data.get("candidates", [])
+                    if candidates:
+                        raw_text = candidates[0]["content"]["parts"][0]["text"].strip()
+                        clean_json = raw_text.replace("```json", "").replace("```", "").strip()
+                        parsed = json.loads(clean_json)
+                        mood = str(parsed.get("mood", fallback_mood)).lower().strip()
+                        desc = str(parsed.get("desc", "")).strip()
+                        reply = _limit_emojis(str(parsed.get("reply", "")).strip())
+                        LAST_AI_ERROR = ""
+                        return mood or fallback_mood, desc, reply or default_reply
+                except Exception as e:
+                    LAST_AI_ERROR = f"Vision Key #{idx} ({model_name}): {e}"
+                    logger.warning(LAST_AI_ERROR)
+                    if "429" in str(e):
+                        break
+                    continue
 
     return fallback_mood, f"Sticker {emoji}".strip(), default_reply
 
 
 async def _call_gemini(prompt_text: str, system_prompt: str, api_key: str) -> str:
-    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
     last_err = None
     async with httpx.AsyncClient(timeout=15.0) as client:
+        models = await _get_active_gemini_models(client, api_key)
         for model_name in models:
             try:
                 url = (
@@ -371,13 +498,9 @@ async def _call_gemini(prompt_text: str, system_prompt: str, api_key: str) -> st
 async def _call_groq(prompt_text: str, system_prompt: str, api_key: str) -> str:
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    models = [
-        "llama-3.3-70b-versatile",
-        "meta-llama/llama-4-scout-17b-16e-instruct",
-        "llama-3.1-8b-instant",
-    ]
     last_err = None
     async with httpx.AsyncClient(timeout=15.0) as client:
+        models = await _get_active_groq_models(client, api_key)
         for model in models:
             try:
                 payload = {
