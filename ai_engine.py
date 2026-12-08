@@ -363,10 +363,7 @@ async def _call_gemini(prompt_text: str, system_prompt: str, api_key: str) -> st
                 continue
     if last_err:
         raise last_err
-    return ""
-
-
-async def _call_groq(prompt_text: str, system_prompt: str, api_key: str) -> str:
+    return ""async def _call_groq(prompt_text: str, system_prompt: str, api_key: str) -> str:
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     models = [
@@ -409,7 +406,75 @@ async def _call_groq(prompt_text: str, system_prompt: str, api_key: str) -> str:
     return ""
 
 
-_run_ai(prompt_text, system_prompt)
+async def _run_ai(prompt_text: str, system_prompt: str) -> str:
+    global LAST_AI_ERROR
+    g_keys = _ready_keys(get_gemini_keys())
+    q_keys = _ready_keys(get_groq_keys())
+
+    for idx, key in enumerate(g_keys, start=1):
+        try:
+            ans = await _call_gemini(prompt_text, system_prompt, key)
+            if ans:
+                LAST_AI_ERROR = ""
+                return ans
+        except Exception as e:
+            LAST_AI_ERROR = f"Gemini Key #{idx}: {e}"
+            logger.warning(LAST_AI_ERROR)
+
+    for idx, key in enumerate(q_keys, start=1):
+        try:
+            ans = await _call_groq(prompt_text, system_prompt, key)
+            if ans:
+                LAST_AI_ERROR = ""
+                return ans
+        except Exception as e:
+            LAST_AI_ERROR = f"Groq Key #{idx}: {e}"
+            logger.warning(LAST_AI_ERROR)
+
+    if not g_keys and not q_keys:
+        LAST_AI_ERROR = "GEMINI_API_KEYS ya GROQ_API_KEYS set nahi hai."
+    return ""
+
+
+async def generate_reply(
+    history: List[str],
+    sender_name: str,
+    user_text: str,
+    bot_name: str,
+    group_title: str,
+    replied_context: str = "",
+    chat_id: int = 0,
+    is_owner_msg: bool = False,
+    is_jealous_alert: bool = False,
+    memory_note: str = "",
+) -> str:
+    abuse_detected = (not is_owner_msg) and is_abusive_message(user_text)
+    system_prompt = _build_system_prompt(
+        bot_name,
+        group_title,
+        is_owner_msg=is_owner_msg,
+        is_jealous_alert=is_jealous_alert,
+        is_abuse_alert=abuse_detected,
+        memory_note=memory_note,
+    )
+    recent_chat = "\n".join(history[-10:])
+    reply_note = f"(Is message par reply kiya gaya hai: '{replied_context}')\n" if replied_context else ""
+    caller_label = "Leo (tumhara babu)" if is_owner_msg else sender_name
+
+    if abuse_detected:
+        prompt_text = (
+            f"Group mein {sender_name} ne badtameezi likhi: \"{user_text}\"\n"
+            f"{bot_name} bankar uske mummy, papa aur behen ke sanskar par funny savage counter-roast likho:"
+        )
+    else:
+        prompt_text = (
+            f"Group ki recorded recent chat:\n{recent_chat}\n\n"
+            f"{reply_note}"
+            f"Ab {caller_label} ne likha: \"{user_text}\"\n"
+            f"{bot_name} bankar ek sweet aur natural chhota reply likho:"
+        )
+
+    ans = await _run_ai(prompt_text, system_prompt)
     if ans:
         return ans
 
@@ -466,3 +531,6 @@ async def generate_welcome_bye(event_type: str, member_name: str, bot_name: str 
     if event_type == "welcome":
         return f"Welcome {member_name}! Group mein aane ke liye shukriya, achhe se baatein karna."
     return f"Take care {member_name}, phir milenge group mein!"
+    
+
+    
