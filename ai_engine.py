@@ -285,7 +285,7 @@ async def scan_sticker_or_photo(
         try:
             url = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"gemini-3.5-flash-lite:generateContent?key={key}"
+                f"gemini-2.5-flash:generateContent?key={key}"
             )
             payload = {
                 "contents": [
@@ -326,34 +326,45 @@ async def scan_sticker_or_photo(
 
 
 async def _call_gemini(prompt_text: str, system_prompt: str, api_key: str) -> str:
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-3.5-flash-lite:generateContent?key={api_key}"
-    )
-    payload = {
-        "systemInstruction": {"parts": [{"text": system_prompt}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
-        "generationConfig": {"temperature": 0.9, "maxOutputTokens": 110},
-        "safetySettings": [
-            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-        ],
-    }
+    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    last_err = None
     async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.post(url, json=payload)
-        if resp.status_code == 429:
-            KEY_COOLDOWNS[api_key] = time.time() + 180.0
-            raise RuntimeError("HTTP 429 Rate Limit")
-        if resp.status_code != 200:
-            raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:160]}")
-        data = resp.json()
-        candidates = data.get("candidates", [])
-        if candidates:
-            parts = candidates[0].get("content", {}).get("parts", [])
-            if parts and parts[0].get("text"):
-                return parts[0]["text"].strip()
+        for model_name in models:
+            try:
+                url = (
+                    "https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{model_name}:generateContent?key={api_key}"
+                )
+                payload = {
+                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                    "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
+                    "generationConfig": {"temperature": 0.9, "maxOutputTokens": 110},
+                    "safetySettings": [
+                        {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+                        {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+                        {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+                        {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+                    ],
+                }
+                resp = await client.post(url, json=payload)
+                if resp.status_code == 429:
+                    KEY_COOLDOWNS[api_key] = time.time() + 180.0
+                    raise RuntimeError("HTTP 429 Rate Limit")
+                if resp.status_code != 200:
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:160]}")
+                data = resp.json()
+                candidates = data.get("candidates", [])
+                if candidates:
+                    parts = candidates[0].get("content", {}).get("parts", [])
+                    if parts and parts[0].get("text"):
+                        return parts[0]["text"].strip()
+            except Exception as e:
+                last_err = e
+                if "429" in str(e):
+                    break
+                continue
+    if last_err:
+        raise last_err
     return ""
 
 
@@ -363,7 +374,7 @@ async def _call_groq(prompt_text: str, system_prompt: str, api_key: str) -> str:
     models = [
         "llama-3.3-70b-versatile",
         "meta-llama/llama-4-scout-17b-16e-instruct",
-        "qwen/qwen3-32b",
+        "llama-3.1-8b-instant",
     ]
     last_err = None
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -392,6 +403,8 @@ async def _call_groq(prompt_text: str, system_prompt: str, api_key: str) -> str:
                         return text
             except Exception as e:
                 last_err = e
+                if "429" in str(e):
+                    break
                 continue
     if last_err:
         raise last_err
