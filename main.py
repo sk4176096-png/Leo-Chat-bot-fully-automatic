@@ -43,6 +43,9 @@ LAST_GROUP_REPLY: Dict[int, float] = {}
 # Tracks last user the bot replied to in each group: chat_id -> (user_id, timestamp)
 LAST_TARGETED_USER: Dict[int, Tuple[int, float]] = {}
 
+# Tracks per-user cooldown so bot never double-replies back-to-back to the same user's rapid messages
+LAST_USER_REPLY: Dict[Tuple[int, int], float] = {}
+
 # Tracks only users who abused the bot directly: user_id -> expiry timestamp
 RUDE_USER_UNTIL: Dict[int, float] = {}
 
@@ -54,9 +57,10 @@ VOICE_NAME = os.getenv("TTS_VOICE", "en-IN-NeerjaExpressiveNeural").strip()
 VOICE_PITCH = os.getenv("TTS_PITCH", "+18Hz").strip()
 VOICE_RATE = os.getenv("TTS_RATE", "+4%").strip()
 
-# Balanced human speed (active enough for chats & greetings, not spammy)
-PERFECT_COOLDOWN = float(os.getenv("CHAT_COOLDOWN", "3.0"))
-PERFECT_REPLY_CHANCE = float(os.getenv("CHAT_REPLY_CHANCE", "0.48"))
+# Natural human pacing without double-reply spam
+PERFECT_COOLDOWN = float(os.getenv("CHAT_COOLDOWN", "4.5"))
+PER_USER_COOLDOWN = float(os.getenv("PER_USER_COOLDOWN", "14.0"))
+PERFECT_REPLY_CHANCE = float(os.getenv("CHAT_REPLY_CHANCE", "0.38"))
 
 
 def is_owner(user_id: int) -> bool:
@@ -110,7 +114,7 @@ async def build_panel_text() -> str:
         f"- **Connected Groups:** `{len(groups)}`\n"
         f"- **Saved Sticker Bank:** `{sticker_total}` stickers\n"
         f"- **Voice Note Engine:** `{'Realistic Female (' + VOICE_NAME + ')' if edge_tts else 'Disabled'}`\n"
-        f"- **Reply Speed:** `Human Active ({PERFECT_COOLDOWN}s cooldown, {int(PERFECT_REPLY_CHANCE * 100)}% chance)`\n"
+        f"- **Reply Style:** `Short 1-Line Natural ({PERFECT_COOLDOWN}s group / {PER_USER_COOLDOWN}s user gap)`\n"
         f"- **Real AI Group Chat:** `{status_icon}` ({ai_engine.get_engine_status()})\n"
         f"- **Database:** `{'MongoDB Permanent' if db.use_mongo else 'Local JSON'}`"
         f"{warn_line}\n\n"
@@ -141,7 +145,7 @@ async def _human_typing(chat_id: int, text_hint: str = "") -> None:
     try:
         await app.send_chat_action(chat_id, ChatAction.TYPING)
         word_count = max(1, len(text_hint.split()))
-        delay = min(3.0, max(1.2, 1.0 + word_count * 0.12 + random.uniform(0.2, 0.5)))
+        delay = min(2.6, max(1.1, 0.9 + word_count * 0.12 + random.uniform(0.15, 0.4)))
         await asyncio.sleep(delay)
     except Exception:
         pass
@@ -207,7 +211,7 @@ async def _send_female_voice_reply(message: Message, text: str) -> bool:
 
 
 async def _maybe_react(message: Message, is_owner_msg: bool) -> None:
-    if random.random() > 0.25:
+    if random.random() > 0.22:
         return
     emoji = random.choice(["❤️", "😘"]) if is_owner_msg else random.choice(["😊", "😂", "❤️"])
     try:
@@ -218,17 +222,12 @@ async def _maybe_react(message: Message, is_owner_msg: bool) -> None:
 
 async def _send_split_reply(message: Message, raw_reply: str, chat_id: int) -> None:
     parts = ai_engine.split_two_part_reply(raw_reply)
-    for idx, part in enumerate(parts):
+    for part in parts[:1]:
         if part.lower().startswith(f"{BOT_NAME.lower()}:"):
             part = part.split(":", 1)[1].strip()
         if not part:
             continue
-        if idx == 0:
-            await message.reply_text(part)
-        else:
-            await app.send_chat_action(chat_id, ChatAction.TYPING)
-            await asyncio.sleep(1.2)
-            await app.send_message(chat_id, part)
+        await message.reply_text(part)
         await db.append_chat_message(chat_id, f"{BOT_NAME}: {part}")
 
 
@@ -629,10 +628,12 @@ async def group_ai_chat(_, message: Message):
     if message.sticker or message.photo:
         auto_on = await db.get_auto_chat()
         now = time.time()
+        user_gap_ok = (now - LAST_USER_REPLY.get((chat.id, uid), 0.0)) >= PER_USER_COOLDOWN
         should_reply = auto_on and (
             is_replied
             or (
-                random.random() < (PERFECT_REPLY_CHANCE * 0.7)
+                user_gap_ok
+                and random.random() < (PERFECT_REPLY_CHANCE * 0.6)
                 and (now - LAST_GROUP_REPLY.get(chat.id, 0.0) >= PERFECT_COOLDOWN)
             )
         )
@@ -640,6 +641,7 @@ async def group_ai_chat(_, message: Message):
             LAST_GROUP_REPLY[chat.id] = now
             if uid:
                 LAST_TARGETED_USER[chat.id] = (uid, now)
+                LAST_USER_REPLY[(chat.id, uid)] = now
         await _process_and_reply_media(message, sender_name, should_reply=should_reply, is_owner_msg=owner_flag)
         return
 
@@ -651,6 +653,7 @@ async def group_ai_chat(_, message: Message):
             LAST_GROUP_REPLY[chat.id] = now
             if uid:
                 LAST_TARGETED_USER[chat.id] = (uid, now)
+                LAST_USER_REPLY[(chat.id, uid)] = now
             reply_text = await ai_engine.generate_reply(
                 history=[],
                 sender_name=sender_name,
@@ -686,7 +689,8 @@ async def group_ai_chat(_, message: Message):
 
     now = time.time()
     last_uid, last_ts = LAST_TARGETED_USER.get(chat.id, (0, 0.0))
-    in_active_convo = bool(uid and uid == last_uid and (now - last_ts) <= 120.0)
+    in_active_convo = bool(uid and uid == last_uid and (now - last_ts) <= 90.0)
+    same_user_recent = bool(uid and (now - LAST_USER_REPLY.get((chat.id, uid), 0.0)) < PER_USER_COOLDOWN)
 
     raw_abuse = (not owner_flag) and ai_engine.is_abusive_message(message.text)
     targeted_at_bot = is_replied or is_mentioned or in_active_convo
@@ -705,6 +709,10 @@ async def group_ai_chat(_, message: Message):
     if raw_abuse and not targeted_at_bot:
         return
 
+    # Prevent back-to-back double replies to the same user's rapid messages unless they explicitly replied/mentioned or abused
+    if same_user_recent and not (is_replied or is_mentioned or abuse_for_bot or owner_flag):
+        return
+
     is_greeting = ai_engine.is_greeting_message(message.text)
 
     replied_to_owner = bool(
@@ -714,25 +722,25 @@ async def group_ai_chat(_, message: Message):
         and message.reply_to_message.from_user.id == config.OWNER_ID
     )
     mentions_leo = (not owner_flag) and ("leo" in txt_lower or replied_to_owner)
-    is_jealous_alert = mentions_leo and (random.random() < 0.60)
+    is_jealous_alert = mentions_leo and (random.random() < 0.55)
 
-    # Reply reliably to greetings ("hi", "hello", "gm"), direct mentions/replies, or ongoing banter
-    priority_reply = targeted_at_bot or is_jealous_alert or is_greeting or owner_flag
+    # Direct triggers (explicit reply/mention, abuse at bot, owner, greeting) vs random chat
+    explicit_trigger = is_replied or is_mentioned or abuse_for_bot or owner_flag or is_jealous_alert or is_greeting
 
-    # Skip 1-word non-greeting noise ("ok", "hmm", "ha") unless directly replying/mentioning bot
     words_count = len(message.text.strip().split())
-    if not priority_reply and words_count < 2:
+    if not explicit_trigger and words_count < 2:
         return
 
-    if not (priority_reply or random.random() < PERFECT_REPLY_CHANCE):
+    if not (explicit_trigger or random.random() < PERFECT_REPLY_CHANCE):
         return
 
-    if not (targeted_at_bot or is_jealous_alert) and (now - LAST_GROUP_REPLY.get(chat.id, 0.0) < PERFECT_COOLDOWN):
+    if not (is_replied or is_mentioned or abuse_for_bot) and (now - LAST_GROUP_REPLY.get(chat.id, 0.0) < PERFECT_COOLDOWN):
         return
 
     LAST_GROUP_REPLY[chat.id] = now
     if uid:
         LAST_TARGETED_USER[chat.id] = (uid, now)
+        LAST_USER_REPLY[(chat.id, uid)] = now
 
     if not abuse_for_bot:
         asyncio.create_task(_maybe_react(message, owner_flag))
