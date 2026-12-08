@@ -48,8 +48,17 @@ ABUSE_KEYWORDS = (
     "bc", "mc", "bkl", "bsdk", "bhosdike", "madarchod", "behenchod", "bhenchod",
     "chutiya", "chutiye", "gandu", "harami", "kamina", "kamine", "kutta", "kutti",
     "randi", "chinaal", "saala", "sala", "suar", "ullu", "pagal", "bakwas",
-    "chapri", "chhapri", "tatti", "aukat", "nikal", "bhag", "fuck", "bitch",
+    "chapri", "chhapri", "tatti", "aukat", "aukaat", "nikal", "bhag", "fuck", "bitch",
     "asshole", "bastard", "idiot", "stupid", "moron", "stfu", "shut up", "gaali",
+    "tamiz", "tameez", "badtamiz", "badtameez", "munh", "muh", "bhauk", "bhaunk",
+    "jahil", "gawar", "ganwar", "nalayak", "besharam", "ghatiya", "neech", "chup",
+)
+
+GREETING_KEYWORDS = (
+    "hi", "hii", "hiii", "hiiii", "hello", "helo", "helloo", "hey", "heyy", "hy", "hyy",
+    "namaste", "namaskar", "ram ram", "radhe radhe", "salam", "assalamualaikum",
+    "gm", "good morning", "gn", "good night", "good evening", "good afternoon",
+    "kaise ho", "kaisi ho", "kya haal", "kya hal", "sup", "wassup", "whatsup",
 )
 
 EMOJI_MOOD_MAP = {
@@ -79,7 +88,7 @@ _EMOJI_PATTERN = re.compile(
 
 
 def is_abusive_message(text: str) -> bool:
-    """Detects if someone is abusing or insulting the bot."""
+    """Detects if someone is abusing, insulting, or showing attitude to the bot."""
     if not text:
         return False
     low = re.sub(r"[^a-z0-9\s]", " ", text.lower())
@@ -91,6 +100,21 @@ def is_abusive_message(text: str) -> bool:
         elif bad in words:
             return True
     return False
+
+
+def is_greeting_message(text: str) -> bool:
+    """Detects hi/hello/gm/gn style greetings."""
+    if not text:
+        return False
+    low = re.sub(r"[^a-z0-9\s]", " ", text.lower()).strip()
+    if not low:
+        return False
+    if low in GREETING_KEYWORDS:
+        return True
+    words = low.split()
+    if len(words) <= 4 and any(g in words for g in ("hi", "hii", "hiii", "hello", "helo", "hey", "heyy", "hy", "namaste", "gm", "gn")):
+        return True
+    return any(phrase in low for phrase in ("good morning", "good night", "good evening", "kaise ho", "kaisi ho", "kya haal"))
 
 
 def _limit_emojis(text: str) -> str:
@@ -216,8 +240,8 @@ def _build_system_prompt(
         )
     elif is_abuse_alert:
         role_rule = (
-            "4. SAVAGE COUNTER-ROAST MODE: Is ladke ne tumhe gaali di hai ya badtameezi ki hai! "
-            "Ab bilkul sweet mat bano — ekdum khatarnak savage Hinglish mein iski beizzati (roast) karo "
+            "4. SAVAGE COUNTER-ROAST MODE: Is user ne tumhe gaali di hai, aukat dikhai hai ya badtameezi ki hai! "
+            "KABHI BHI 'sorry' ya 'maaf karna' mat bolna! Bilkul sweet mat bano — ekdum khatarnak savage Hinglish mein iski beizzati (roast) karo "
             "aur iske mummy, papa aur behen ke sanskar par taana maarte hue iski bolti band kar do "
             "(jaise 'tera baap bhi tujhe dekh kar rota hoga', 'ja apni mummy se tameez seekh', 'behen ko pata chala toh kya kahegi'). "
             "Sharp, hard-hitting aur street-smart Hinglish mein reply do, 'bhai' bilkul mat bolna.\n"
@@ -309,7 +333,6 @@ async def _get_active_gemini_models(client: httpx.AsyncClient, api_key: str) -> 
             if valid:
                 chosen = valid[:4]
                 _CACHED_GEMINI_MODELS = (now, chosen)
-                logger.info(f"Active Gemini models discovered: {chosen}")
                 return chosen
     except Exception as e:
         logger.warning(f"Gemini model list fetch failed: {e}")
@@ -368,7 +391,6 @@ async def _get_active_groq_models(client: httpx.AsyncClient, api_key: str) -> Li
             if valid:
                 chosen = valid[:4]
                 _CACHED_GROQ_MODELS = (now, chosen)
-                logger.info(f"Active Groq models discovered: {chosen}")
                 return chosen
     except Exception as e:
         logger.warning(f"Groq model list fetch failed: {e}")
@@ -380,7 +402,7 @@ async def scan_sticker_or_photo(
     image_bytes: bytes,
     mime_type: str = "image/webp",
     emoji: str = "",
-    bot_name: str = "Akshu",
+    bot_name: str = "Keo",
     is_owner_msg: bool = False,
 ) -> Tuple[str, str, str]:
     global LAST_AI_ERROR
@@ -574,9 +596,10 @@ async def generate_reply(
     chat_id: int = 0,
     is_owner_msg: bool = False,
     is_jealous_alert: bool = False,
+    is_rude_user: bool = False,
     memory_note: str = "",
 ) -> str:
-    abuse_detected = (not is_owner_msg) and is_abusive_message(user_text)
+    abuse_detected = (not is_owner_msg) and (is_rude_user or is_abusive_message(user_text))
     system_prompt = _build_system_prompt(
         bot_name,
         group_title,
@@ -591,8 +614,8 @@ async def generate_reply(
 
     if abuse_detected:
         prompt_text = (
-            f"Group mein {sender_name} ne tumhe gaali/badtameezi likhi: \"{user_text}\"\n"
-            f"{bot_name} bankar uske mummy, papa aur behen ka taana maarte hue ekdum savage counter-roast likho:"
+            f"Group mein {sender_name} ne tumhe gaali/badtameezi ya aukat ki baat likhi: \"{user_text}\"\n"
+            f"{bot_name} bankar uske mummy, papa aur behen ka taana maarte hue ekdum savage counter-roast likho (bilkul sorry mat bolna):"
         )
     else:
         prompt_text = (
@@ -620,7 +643,7 @@ async def generate_reply(
     return chosen
 
 
-async def generate_game_reply(mode: str, target1: str, target2: str = "", bot_name: str = "Akshu") -> str:
+async def generate_game_reply(mode: str, target1: str, target2: str = "", bot_name: str = "Keo") -> str:
     sys_p = (
         f"Tum {bot_name} ho — savage, witty aur tez-tarrar Indian ladki. "
         "Hinglish mein chhota aur khatarnak roast/jawab do (max 25 words, bina emoji ke, 'bhai' bilkul mat bolna)."
@@ -643,7 +666,7 @@ async def generate_game_reply(mode: str, target1: str, target2: str = "", bot_na
     return f"{target1}, sach batao aaj sabse zyada kiske baare mein soch rahe the?"
 
 
-async def generate_welcome_bye(event_type: str, member_name: str, bot_name: str = "Akshu") -> str:
+async def generate_welcome_bye(event_type: str, member_name: str, bot_name: str = "Keo") -> str:
     sys_p = (
         f"Tum {bot_name} ho — bahut sweet aur welcoming Indian ladki. "
         "Hinglish mein sirf 1 chhoti pyari line likho (max 15 words, bina emoji ke, 'bhai' mat bolna)."
