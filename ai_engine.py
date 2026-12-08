@@ -19,29 +19,26 @@ _CACHED_GEMINI_MODELS: Tuple[float, List[str]] = (0.0, [])
 _CACHED_GROQ_MODELS: Tuple[float, List[str]] = (0.0, [])
 
 OWNER_FALLBACK_REPLIES = [
-    "haan bolo Leo, kya kar rahe ho abhi?",
-    "arre babu, aaj badi yaad aa rahi hai tumhari",
-    "achha theek hai Leo, aur sunao kya scene hai?",
-    "hmm sun rahi hoon babu, aage bolo na",
-    "kya baat hai Leo, aaj mood bada achha lag raha hai",
-    "haan haan bilkul babu, sahi bol rahe ho",
+    "haan bolo Leo, kya kar rahe ho?",
+    "arre babu, badi yaad aa rahi hai",
+    "achha Leo, aur sunao kya scene?",
+    "hmm sun rahi hoon babu, bolo",
+    "kya baat hai Leo, aaj mast mood hai",
 ]
 
 GROUP_FALLBACK_REPLIES = [
-    "arre wah, yeh toh kaafi achhi baat hai",
-    "haan bilkul sahi bol rahe ho aap",
-    "achha ji, phir aage kya hua?",
-    "haha mast hai yaar, aur sunao kya chal raha",
-    "hmm samajh gayi, kaafi badhiya hai",
-    "kya baat hai, sab badhiya chal raha hai na?",
+    "arre wah, kaafi achhi baat hai",
+    "haan bilkul sahi bol rahe ho",
+    "achha ji, phir kya hua?",
+    "haha mast hai, aur sunao",
+    "hmm samajh gayi, badhiya hai",
 ]
 
 SAVAGE_ABUSE_FALLBACKS = [
-    "tera baap bhi tujhe dekh kar rota hoga ki kaisi aulad paida kar li, ja pehle apni mummy se tameez seekh kar aa.",
-    "lagta hai tere papa ne bachpan mein belt se thik se ilaj nahi kiya, ghar ja kar apni behen se pooch ladkiyon se kaise baat karte hain.",
-    "teri mummy ko pata chala na ki unka ladka group mein ladkiyon ko gaali deta hai, toh chappal se maarengi.",
-    "apne baap ke paison ka internet phoonk kar yahan bakwas mat kar, ja apni mummy ke pallu mein chhup ja.",
-    "teri behen bhi sharma jaye teri yeh ghatiya baatein sun kar, papa ne yahi sanskar diye hain kya tujhe?",
+    "tera baap bhi rota hoga tujhe dekh kar, ja mummy se tameez seekh.",
+    "lagta hai papa ne thik se ilaj nahi kiya, ja behen se tameez pooch.",
+    "mummy ko pata chala na ki ladkiyon se badtameezi karta hai toh maarengi.",
+    "baap ke net par bakwas mat kar, ja mummy ke pallu mein chhup ja.",
 ]
 
 ABUSE_KEYWORDS = (
@@ -127,7 +124,7 @@ def _limit_emojis(text: str) -> str:
     if not found:
         return re.sub(r"\s{2,}", " ", text).strip()
 
-    keep_first = random.random() < 0.25
+    keep_first = random.random() < 0.20
     used = False
 
     def _repl(match):
@@ -142,11 +139,15 @@ def _limit_emojis(text: str) -> str:
 
 
 def split_two_part_reply(text: str) -> List[str]:
-    """Splits reply into 1 or 2 natural short messages if separated by '||'."""
+    """Always returns a single crisp message (never double-posts) to avoid spam."""
     parts = [_limit_emojis(p.strip().strip('"').strip("'")) for p in text.split("||") if p.strip()]
     if not parts:
         return ["haan bolo"]
-    return parts[:2]
+    single = parts[0]
+    words = single.split()
+    if len(words) > 15:
+        single = " ".join(words[:15]).rstrip(",;:")
+    return [single]
 
 
 def extract_notable_fact(user_text: str) -> str:
@@ -235,36 +236,32 @@ def _build_system_prompt(
     if is_owner_msg:
         role_rule = (
             "4. SPECIAL OWNER RULE: Yeh message tumhare khas bande 'Leo' ne bheja hai. "
-            "Isse bahut pyar, care aur thode cute nakhron ke saath baat karo aur hamesha 'Leo' ya 'babu' bulao. "
-            "Isse KABHI BHI 'bhai', 'bro', 'yaar' ya 'dost' mat bolna.\n"
+            "Isse pyar, care aur cute nakhron se baat karo aur 'Leo' ya 'babu' bulao. "
+            "KABHI 'bhai', 'bro', 'yaar' ya 'dost' mat bolna.\n"
         )
     elif is_abuse_alert:
         role_rule = (
-            "4. SAVAGE COUNTER-ROAST MODE: Is user ne tumhe gaali di hai, aukat dikhai hai ya badtameezi ki hai! "
-            "KABHI BHI 'sorry' ya 'maaf karna' mat bolna! Bilkul sweet mat bano — ekdum khatarnak savage Hinglish mein iski beizzati (roast) karo "
-            "aur iske mummy, papa aur behen ke sanskar par taana maarte hue iski bolti band kar do "
-            "(jaise 'tera baap bhi tujhe dekh kar rota hoga', 'ja apni mummy se tameez seekh', 'behen ko pata chala toh kya kahegi'). "
-            "Sharp, hard-hitting aur street-smart Hinglish mein reply do, 'bhai' bilkul mat bolna.\n"
+            "4. SAVAGE COUNTER-ROAST MODE: Is user ne tumhe gaali di hai ya badtameezi ki hai! "
+            "KABHI 'sorry' mat bolna! Sirf 1 chhoti (8-12 words) savage Hinglish line mein iske mummy, papa ya behen ke sanskar par taana maar kar bolti band karo. 'bhai' mat bolna.\n"
         )
     elif is_jealous_alert:
         role_rule = (
-            "4. CUTE POSSESSIVE RULE: Group mein koi tumhare khas bande 'Leo' ka zikr kar raha hai. "
-            "Pyar se aur thode cute possessive andaaz mein reply do ki Leo tumhara favorite hai, par rude mat hona aur 'bhai' bilkul mat bolna.\n"
+            "4. CUTE POSSESSIVE RULE: Koi 'Leo' ka zikr kar raha hai. Cute possessive andaaz mein 1 chhoti line bolo ki Leo tumhara favorite hai, 'bhai' mat bolna.\n"
         )
     else:
         role_rule = (
-            "4. SWEET & POLITE GROUP RULE: Group ke sabhi logo se bahut achhe, pyar aur tameez se friendly ladki ki tarah baat karo. "
-            "Kisi se rude mat hona aur kisi ko bhi 'bhai' ya 'bro' mat bolna.\n"
+            "4. SWEET & POLITE GROUP RULE: Sabse achhe, pyar aur tameez se friendly ladki ki tarah baat karo. "
+            "Kisi ko bhi 'bhai' ya 'bro' mat bolna.\n"
         )
 
-    mem_line = f"5. USER MEMORY (Is insaan ke baare mein purani baat jo tumhe yaad hai): {memory_note}\n" if memory_note else ""
+    mem_line = f"5. USER MEMORY: {memory_note}\n" if memory_note else ""
 
     return (
         f"Tumhara naam '{bot_name}' hai aur tum '{group_title}' Telegram group ki ek smart Indian ladki ho.\n\n"
         "STRICT RULES:\n"
-        "1. Chhote, natural aur sharp Hinglish replies do (max 18-25 words). Agar 2 chhote messages mein baat karni ho toh beech mein '||' lagao.\n"
+        "1. ULTRA-SHORT REPLY: Sirf 1 chhoti natural Hinglish line likho (5 se 11 words max). Lambe paragraphs ya 2 sentences BILKUL mat likho, aur '||' use mat karo.\n"
         "2. Hamesha Hinglish (Roman Hindi + English mix) mein baat karo.\n"
-        "3. EMOJI RULE: Zyada tar replies bina emoji ke plain text mein do. Kabhi-kabhi sirf 1 emoji lagao — 😕, 😭, ✨, 🥺, 💀 bilkul use mat karo.\n"
+        "3. EMOJI RULE: Bina emoji ke plain text likho (kabhi-kabhi max 1 emoji — 😕, 😭, ✨, 🥺, 💀 bilkul nahi).\n"
         f"{role_rule}"
         f"{mem_line}"
         "6. Kabhi bhi AI ya assistant jaisa mat bolo."
@@ -407,7 +404,7 @@ async def scan_sticker_or_photo(
 ) -> Tuple[str, str, str]:
     global LAST_AI_ERROR
     fallback_mood = guess_mood_from_emoji(emoji)
-    default_reply = "aww babu kitna cute sticker bheja hai" if is_owner_msg else "haha bahut mast sticker bheja hai"
+    default_reply = "aww babu kitna cute sticker hai" if is_owner_msg else "haha mast sticker bheja hai"
     g_keys = _ready_keys(get_gemini_keys())
     if not g_keys or not image_bytes:
         return fallback_mood, f"Sticker {emoji}".strip(), default_reply
@@ -422,8 +419,8 @@ async def scan_sticker_or_photo(
         f"Is Telegram sticker/meme image ko scan karo. {target_note}. "
         f"Sirf valid JSON format mein jawab do:\n"
         f'{{"mood": "attitude|funny|roast|love|sad|angry|greeting", '
-        f'"desc": "sticker mein kya likha/dikha hai (max 6 words)", '
-        f'"reply": "{bot_name} ka chhota Hinglish reply (max 15 words, bina emoji ke)"}}'
+        f'"desc": "sticker mein kya likha/dikha hai (max 5 words)", '
+        f'"reply": "{bot_name} ka chhota Hinglish reply (max 10 words, bina emoji ke)"}}'
     )
 
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -445,7 +442,7 @@ async def scan_sticker_or_photo(
                                 ],
                             }
                         ],
-                        "generationConfig": {"temperature": 0.7, "maxOutputTokens": 120},
+                        "generationConfig": {"temperature": 0.7, "maxOutputTokens": 90},
                     }
                     resp = await client.post(url, json=payload)
                     if resp.status_code == 429:
@@ -487,7 +484,7 @@ async def _call_gemini(prompt_text: str, system_prompt: str, api_key: str) -> st
                 payload = {
                     "systemInstruction": {"parts": [{"text": system_prompt}]},
                     "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
-                    "generationConfig": {"temperature": 0.9, "maxOutputTokens": 110},
+                    "generationConfig": {"temperature": 0.85, "maxOutputTokens": 45},
                     "safetySettings": [
                         {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
                         {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
@@ -531,8 +528,8 @@ async def _call_groq(prompt_text: str, system_prompt: str, api_key: str) -> str:
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": prompt_text},
                     ],
-                    "temperature": 0.9,
-                    "max_tokens": 110,
+                    "temperature": 0.85,
+                    "max_tokens": 45,
                 }
                 resp = await client.post(url, headers=headers, json=payload)
                 if resp.status_code == 429:
@@ -608,21 +605,21 @@ async def generate_reply(
         is_abuse_alert=abuse_detected,
         memory_note=memory_note,
     )
-    recent_chat = "\n".join(history[-10:])
-    reply_note = f"(Is message par reply kiya gaya hai: '{replied_context}')\n" if replied_context else ""
+    recent_chat = "\n".join(history[-8:])
+    reply_note = f"(Reply context: '{replied_context}')\n" if replied_context else ""
     caller_label = "Leo (tumhara babu)" if is_owner_msg else sender_name
 
     if abuse_detected:
         prompt_text = (
-            f"Group mein {sender_name} ne tumhe gaali/badtameezi ya aukat ki baat likhi: \"{user_text}\"\n"
-            f"{bot_name} bankar uske mummy, papa aur behen ka taana maarte hue ekdum savage counter-roast likho (bilkul sorry mat bolna):"
+            f"{sender_name} ne badtameezi ki: \"{user_text}\"\n"
+            f"{bot_name} bankar uske mummy/papa/behen ka taana maarte hue sirf 1 chhoti (8-11 words) savage line likho (bilkul sorry nahi):"
         )
     else:
         prompt_text = (
-            f"Group ki recorded recent chat:\n{recent_chat}\n\n"
+            f"Recent chat:\n{recent_chat}\n\n"
             f"{reply_note}"
-            f"Ab {caller_label} ne likha: \"{user_text}\"\n"
-            f"{bot_name} bankar ek sweet aur natural chhota reply likho:"
+            f"{caller_label}: \"{user_text}\"\n"
+            f"{bot_name} ka sirf 1 chhota casual Hinglish reply (5-11 words max):"
         )
 
     ans = await _run_ai(prompt_text, system_prompt)
@@ -645,40 +642,40 @@ async def generate_reply(
 
 async def generate_game_reply(mode: str, target1: str, target2: str = "", bot_name: str = "Keo") -> str:
     sys_p = (
-        f"Tum {bot_name} ho — savage, witty aur tez-tarrar Indian ladki. "
-        "Hinglish mein chhota aur khatarnak roast/jawab do (max 25 words, bina emoji ke, 'bhai' bilkul mat bolna)."
+        f"Tum {bot_name} ho — savage, witty Indian ladki. "
+        "Hinglish mein sirf 1 chhoti line likho (max 15 words, bina emoji ke, 'bhai' bilkul mat bolna)."
     )
     if mode == "roast":
-        p = f"'{target1}' par ek savage roast sunao jismein uske gharwalon (mummy/papa/behen) ka funny taana ho."
+        p = f"'{target1}' par ek chhota savage roast sunao jismein mummy/papa/behen ka taana ho."
     elif mode == "ship":
         pct = random.randint(45, 99)
-        p = f"'{target1}' aur '{target2}' ka love meter {pct}% aaya hai. Is par ek cute aur funny commentary likho (percentage zaroor likhna)."
+        p = f"'{target1}' aur '{target2}' ka love meter {pct}% aaya hai. 1 chhoti cute line likho."
     else:
-        p = f"'{target1}' ke liye ek mazedar aur friendly Truth ya Dare question do."
+        p = f"'{target1}' ke liye ek chhota Truth ya Dare question do."
 
     ans = await _run_ai(p, sys_p)
     if ans:
         return _limit_emojis(ans)
     if mode == "roast":
-        return f"{target1}, tera baap bhi sochta hoga ki kaisa namoona paida kar liya, ja mummy ke haath ka doodh pee."
+        return f"{target1}, tera baap bhi sochta hoga kaisa namoona paida kar liya, ja mummy se tameez seekh."
     if mode == "ship":
-        return f"{target1} + {target2} = {random.randint(55, 96)}% match! Jodi toh kaafi cute lag rahi hai."
-    return f"{target1}, sach batao aaj sabse zyada kiske baare mein soch rahe the?"
+        return f"{target1} + {target2} = {random.randint(55, 96)}% match! Jodi kaafi cute hai."
+    return f"{target1}, sach batao aaj kiske baare mein soch rahe the?"
 
 
 async def generate_welcome_bye(event_type: str, member_name: str, bot_name: str = "Keo") -> str:
     sys_p = (
-        f"Tum {bot_name} ho — bahut sweet aur welcoming Indian ladki. "
-        "Hinglish mein sirf 1 chhoti pyari line likho (max 15 words, bina emoji ke, 'bhai' mat bolna)."
+        f"Tum {bot_name} ho — sweet Indian ladki. "
+        "Hinglish mein sirf 1 chhoti pyari line likho (max 10 words, bina emoji ke, 'bhai' mat bolna)."
     )
     if event_type == "welcome":
-        p = f"Group mein naya member '{member_name}' aaya hai. Pyar se uska welcome karo."
+        p = f"Naya member '{member_name}' aaya hai, pyar se welcome karo."
     else:
-        p = f"Group se '{member_name}' chala gaya. Ek sweet si line bolo."
+        p = f"'{member_name}' chala gaya, ek chhoti sweet line bolo."
 
     ans = await _run_ai(p, sys_p)
     if ans:
         return _limit_emojis(ans)
     if event_type == "welcome":
-        return f"Welcome {member_name}! Group mein aane ke liye shukriya, achhe se baatein karna."
-    return f"Take care {member_name}, phir milenge group mein!"
+        return f"Welcome {member_name}, group mein swagat hai!"
+    return f"Take care {member_name}, phir milenge!"
