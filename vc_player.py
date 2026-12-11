@@ -6,6 +6,20 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from pyrogram import Client
 from pyrogram.errors import FloodWait, InviteHashExpired, UserAlreadyParticipant
+import pyrogram.errors as _pyro_errors
+from pyrogram.errors import RPCError as _PyroRPCError
+
+# Compatibility shim: py-tgcalls 2.x imports legacy Groupcall* error classes removed in newer Pyrogram
+for _legacy_err in (
+    "GroupcallForbidden",
+    "GroupcallNotModified",
+    "GroupcallAlreadyStarted",
+    "GroupcallInvalid",
+    "GroupcallJoinMissing",
+):
+    if not hasattr(_pyro_errors, _legacy_err):
+        setattr(_pyro_errors, _legacy_err, type(_legacy_err, (_PyroRPCError,), {}))
+
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 import config
