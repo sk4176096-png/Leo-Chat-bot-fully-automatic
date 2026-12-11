@@ -20,6 +20,29 @@ for _legacy_err in (
     if not hasattr(_pyro_errors, _legacy_err):
         setattr(_pyro_errors, _legacy_err, type(_legacy_err, (_PyroRPCError,), {}))
 
+import pyrogram.raw.functions.phone as _pyro_raw_phone
+import pyrogram.raw.types as _pyro_raw_types
+from pyrogram.raw.core import TLObject as _PyroTLObject
+
+# Compatibility shim: py-tgcalls 2.x imports newer Telegram conference-call TL functions & types
+for _raw_fn in (
+    "CreateConferenceCall",
+    "DeclineConferenceCall",
+    "InviteToConferenceCall",
+    "JoinGroupCallPresentation",
+    "LeaveGroupCallPresentation",
+):
+    if not hasattr(_pyro_raw_phone, _raw_fn):
+        setattr(_pyro_raw_phone, _raw_fn, type(_raw_fn, (_PyroTLObject,), {}))
+
+for _raw_tp in (
+    "GroupCallParticipant",
+    "ConferenceCall",
+    "UpdateGroupCallParticipants",
+):
+    if not hasattr(_pyro_raw_types, _raw_tp):
+        setattr(_pyro_raw_types, _raw_tp, type(_raw_tp, (_PyroTLObject,), {}))
+
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 import config
@@ -31,7 +54,6 @@ try:
 except ImportError:
     yt_dlp = None
 
-# Support both py-tgcalls v2.x and v1.x safely
 _PYTGCALLS_VER = 0
 PyTgCalls = None
 MediaStream = None
@@ -39,29 +61,37 @@ AudioQuality = None
 AudioPiped = None
 StreamAudioEnded = None
 
-try:
-    from pytgcalls import PyTgCalls as _PyTgCalls
-    from pytgcalls.types import MediaStream as _MediaStream, AudioQuality as _AudioQuality
-    PyTgCalls = _PyTgCalls
-    MediaStream = _MediaStream
-    AudioQuality = _AudioQuality
-    _PYTGCALLS_VER = 2
-    try:
-        from pytgcalls.types import Update as _TgUpdate
-        StreamAudioEnded = _TgUpdate
-    except Exception:
-        StreamAudioEnded = None
-except ImportError:
+
+def _ensure_pytgcalls_loaded() -> bool:
+    global _PYTGCALLS_VER, PyTgCalls, MediaStream, AudioQuality, AudioPiped, StreamAudioEnded
+    if _PYTGCALLS_VER != 0 and PyTgCalls is not None:
+        return True
     try:
         from pytgcalls import PyTgCalls as _PyTgCalls
-        from pytgcalls.types.input_stream import AudioPiped as _AudioPiped
-        from pytgcalls.types.stream import StreamAudioEnded as _StreamAudioEnded
+        from pytgcalls.types import MediaStream as _MediaStream, AudioQuality as _AudioQuality
         PyTgCalls = _PyTgCalls
-        AudioPiped = _AudioPiped
-        StreamAudioEnded = _StreamAudioEnded
-        _PYTGCALLS_VER = 1
+        MediaStream = _MediaStream
+        AudioQuality = _AudioQuality
+        _PYTGCALLS_VER = 2
+        try:
+            from pytgcalls.types import Update as _TgUpdate
+            StreamAudioEnded = _TgUpdate
+        except Exception:
+            StreamAudioEnded = None
+        return True
     except ImportError:
-        _PYTGCALLS_VER = 0
+        try:
+            from pytgcalls import PyTgCalls as _PyTgCalls
+            from pytgcalls.types.input_stream import AudioPiped as _AudioPiped
+            from pytgcalls.types.stream import StreamAudioEnded as _StreamAudioEnded
+            PyTgCalls = _PyTgCalls
+            AudioPiped = _AudioPiped
+            StreamAudioEnded = _StreamAudioEnded
+            _PYTGCALLS_VER = 1
+            return True
+        except ImportError:
+            _PYTGCALLS_VER = 0
+            return False
 
 assistant: Optional[Client] = None
 call_py: Optional[Any] = None
@@ -121,7 +151,7 @@ async def start_assistant(bot_app: Client) -> bool:
         logger.info("VC Assistant skipped: STRING_SESSION not set in Railway Variables.")
         return False
 
-    if _PYTGCALLS_VER == 0 or PyTgCalls is None:
+    if not _ensure_pytgcalls_loaded() or PyTgCalls is None:
         ASSISTANT_READY = False
         ASSISTANT_INFO = "py-tgcalls not installed"
         logger.warning("VC Assistant skipped: py-tgcalls library is not installed.")
