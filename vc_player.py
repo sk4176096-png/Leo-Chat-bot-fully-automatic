@@ -31,6 +31,11 @@ for _raw_fn in (
     "InviteToConferenceCall",
     "JoinGroupCallPresentation",
     "LeaveGroupCallPresentation",
+    "GetGroupCallChainBlocks",
+    "GetGroupCallStreamChannels",
+    "GetGroupCallStreamRtmpUrl",
+    "JoinGroupCall",
+    "LeaveGroupCall",
 ):
     if not hasattr(_pyro_raw_phone, _raw_fn):
         setattr(_pyro_raw_phone, _raw_fn, type(_raw_fn, (_PyroTLObject,), {}))
@@ -39,6 +44,8 @@ for _raw_tp in (
     "GroupCallParticipant",
     "ConferenceCall",
     "UpdateGroupCallParticipants",
+    "GroupCallChainBlocks",
+    "GroupCallStreamChannel",
 ):
     if not hasattr(_pyro_raw_types, _raw_tp):
         setattr(_pyro_raw_types, _raw_tp, type(_raw_tp, (_PyroTLObject,), {}))
