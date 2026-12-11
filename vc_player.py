@@ -20,35 +20,38 @@ for _legacy_err in (
     if not hasattr(_pyro_errors, _legacy_err):
         setattr(_pyro_errors, _legacy_err, type(_legacy_err, (_PyroRPCError,), {}))
 
+import types as _py_types
 import pyrogram.raw.functions.phone as _pyro_raw_phone
 import pyrogram.raw.types as _pyro_raw_types
 from pyrogram.raw.core import TLObject as _PyroTLObject
 
-# Compatibility shim: py-tgcalls 2.x imports newer Telegram conference-call TL functions & types
-for _raw_fn in (
-    "CreateConferenceCall",
-    "DeclineConferenceCall",
-    "InviteToConferenceCall",
-    "JoinGroupCallPresentation",
-    "LeaveGroupCallPresentation",
-    "GetGroupCallChainBlocks",
-    "GetGroupCallStreamChannels",
-    "GetGroupCallStreamRtmpUrl",
-    "JoinGroupCall",
-    "LeaveGroupCall",
-):
-    if not hasattr(_pyro_raw_phone, _raw_fn):
-        setattr(_pyro_raw_phone, _raw_fn, type(_raw_fn, (_PyroTLObject,), {}))
 
-for _raw_tp in (
-    "GroupCallParticipant",
-    "ConferenceCall",
-    "UpdateGroupCallParticipants",
-    "GroupCallChainBlocks",
-    "GroupCallStreamChannel",
-):
-    if not hasattr(_pyro_raw_types, _raw_tp):
-        setattr(_pyro_raw_types, _raw_tp, type(_raw_tp, (_PyroTLObject,), {}))
+class _CompatRawModule(_py_types.ModuleType):
+    """Dynamically synthesizes missing Telegram raw TL classes imported by py-tgcalls."""
+
+    def __init__(self, real_mod: _py_types.ModuleType):
+        super().__init__(real_mod.__name__)
+        self.__dict__.update(real_mod.__dict__)
+        self._real_mod = real_mod
+
+    def __getattr__(self, name: str):
+        if hasattr(self._real_mod, name):
+            return getattr(self._real_mod, name)
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        synth_cls = type(name, (_PyroTLObject,), {})
+        setattr(self._real_mod, name, synth_cls)
+        setattr(self, name, synth_cls)
+        return synth_cls
+
+
+import sys as _sys
+if not isinstance(_sys.modules.get("pyrogram.raw.functions.phone"), _CompatRawModule):
+    _pyro_raw_phone = _CompatRawModule(_pyro_raw_phone)
+    _sys.modules["pyrogram.raw.functions.phone"] = _pyro_raw_phone
+if not isinstance(_sys.modules.get("pyrogram.raw.types"), _CompatRawModule):
+    _pyro_raw_types = _CompatRawModule(_pyro_raw_types)
+    _sys.modules["pyrogram.raw.types"] = _pyro_raw_types
 
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
