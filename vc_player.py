@@ -290,13 +290,12 @@ def detect_vc_command(text: str, allow_without_vc: bool = False) -> Optional[Tup
 
 
 def _extract_yt_stream_sync(query: str) -> Dict[str, str]:
-    """Resolves direct audio stream URL & title using yt-dlp (with cookies.txt if present)."""
+    """Resolves direct audio stream URL & title using yt-dlp with multi-client & format fallbacks."""
     if yt_dlp is None:
         raise RuntimeError("yt-dlp installed nahi hai.")
 
     cookie_file = _prepare_cookies_file()
-    ydl_opts: Dict[str, Any] = {
-        "format": "bestaudio/best",
+    base_opts: Dict[str, Any] = {
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
@@ -304,24 +303,56 @@ def _extract_yt_stream_sync(query: str) -> Dict[str, str]:
         "source_address": "0.0.0.0",
     }
     if cookie_file:
-        ydl_opts["cookiefile"] = cookie_file
+        base_opts["cookiefile"] = cookie_file
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(query, download=False)
-        if "entries" in info and info["entries"]:
-            info = info["entries"][0]
-        stream_url = info.get("url")
-        if not stream_url:
-            raise RuntimeError("Audio stream URL nahi mil paya.")
-        dur_sec = int(info.get("duration") or 0)
-        mins, secs = divmod(dur_sec, 60)
-        duration_str = f"{mins}:{secs:02d}" if dur_sec else "Live"
-        return {
-            "title": info.get("title") or query,
-            "url": stream_url,
-            "webpage_url": info.get("webpage_url") or "",
-            "duration": duration_str,
-        }
+    attempts = [
+        {
+            **base_opts,
+            "format": "ba[ext=m4a]/ba[ext=webm]/bestaudio/best",
+            "extractor_args": {"youtube": {"player_client": ["android_vr", "web_safari", "tv_embedded", "ios"]}},
+        },
+        {
+            **base_opts,
+            "format": "bestaudio*/best",
+            "extractor_args": {"youtube": {"player_client": ["android", "web", "mweb"]}},
+        },
+        {
+            **base_opts,
+            "format": "best/bv*+ba/b",
+        },
+    ]
+
+    last_err: Optional[Exception] = None
+    for opts in attempts:
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(query, download=False)
+                if not info:
+                    continue
+                if "entries" in info and info["entries"]:
+                    info = info["entries"][0]
+                stream_url = info.get("url")
+                if not stream_url and isinstance(info.get("formats"), list):
+                    for fmt in reversed(info["formats"]):
+                        if fmt.get("url") and fmt.get("acodec") != "none":
+                            stream_url = fmt["url"]
+                            break
+                if not stream_url:
+                    continue
+                dur_sec = int(info.get("duration") or 0)
+                mins, secs = divmod(dur_sec, 60)
+                duration_str = f"{mins}:{secs:02d}" if dur_sec else "Live"
+                return {
+                    "title": info.get("title") or query,
+                    "url": stream_url,
+                    "webpage_url": info.get("webpage_url") or "",
+                    "duration": duration_str,
+                }
+        except Exception as e:
+            last_err = e
+            continue
+
+    raise RuntimeError(str(last_err) if last_err else "Audio stream URL nahi mil paya.")
 
 
 async def _ensure_assistant_in_group(chat_id: int) -> Tuple[bool, str]:
@@ -506,15 +537,4 @@ async def handle_vc_callback(query: CallbackQuery) -> bool:
     if not data.startswith("vc_"):
         return False
     if not query.message:
-        await query.answer("Invalid chat.", show_alert=True)
-        return True
-
-    action = data.replace("vc_", "", 1)
-    res = await handle_vc_control(query.message.chat.id, action)
-    await query.answer(res.replace("*", "").replace("`", "")[:180], show_alert=False)
-    if action == "stop":
-        try:
-            await query.message.edit_text(res)
-        except Exception:
-            pass
-    return True
+        await query.answer("Invalid chat
